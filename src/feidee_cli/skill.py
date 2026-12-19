@@ -1,4 +1,4 @@
-"""安装随 CLI 发布的 Agent Skill（SKILL.md），让各家 AI Agent 知道怎么用 feidee。
+"""安装随 CLI 发布的 Agent Skill（SKILL.md），让各家 AI Agent 知道怎么用 feidee-cli。
 
 遵循 Agent Skills 开放标准（https://agentskills.io）：一个 skill 就是一个含 SKILL.md 的目录。
 两个位置覆盖绝大多数 agent：
@@ -13,11 +13,11 @@
 每次写入都会在 ``$FEIDEE_HOME/skill-installs.json`` 记下：装在哪、哪个版本、内容的 sha256。据此区分：
 
 - ``up_to_date``：与当前 CLI 自带的说明一致；
-- ``outdated``：由 feidee 安装、未被改动，只是版本旧了 —— 升级 CLI 后会自动刷新；
-- ``modified``：由 feidee 安装，但之后被人改过 —— 不覆盖，``--force`` 才覆盖；
-- ``unmanaged``：不是 feidee 装的（如 ``npx skills``、手动复制），内容不同 —— 不覆盖，``--force`` 接管。
+- ``outdated``：由 feidee-cli 安装、未被改动，只是版本旧了 —— 升级 CLI 后会自动刷新；
+- ``modified``：由 feidee-cli 安装，但之后被人改过 —— 不覆盖，``--force`` 才覆盖；
+- ``unmanaged``：不是 feidee-cli 装的（如 ``npx skills``、手动复制），内容不同 —— 不覆盖，``--force`` 接管。
 
-经由符号链接时（skill 目录本身或上级目录是链接，例如指向源码仓库）同样只改动 feidee 自己装、且未被改动的内容。
+经由符号链接时（skill 目录本身或上级目录是链接，例如指向源码仓库）同样只改动 feidee-cli 自己装、且未被改动的内容。
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from typing import Any
 from .errors import FeideeError, InvalidArgument
 from .store import Store
 
-NAME = "feidee"
+NAME = "feidee-cli"
 
 TARGETS: dict[str, tuple[str, str]] = {
     "claude": (".claude/skills", "Claude Code"),
@@ -46,18 +46,18 @@ HINTS = {
     (
         "install",
         "symlink",
-    ): "经由符号链接（可能指向源码仓库），且不是 feidee 安装的原样内容，为避免改写原文件已跳过；确认无误后用 --force",
+    ): "经由符号链接（可能指向源码仓库），且不是 feidee-cli 安装的原样内容，为避免改写原文件已跳过；确认无误后用 --force",
     ("install", "modified"): "这份说明在安装后被修改过，为保留你的修改已跳过；用 --force 覆盖为当前版本",
     (
         "install",
         "unmanaged",
-    ): "这份说明不是 feidee skill install 安装的（可能来自 npx skills 或手动复制），已跳过；用 --force 接管",
+    ): "这份说明不是 feidee-cli skill install 安装的（可能来自 npx skills 或手动复制），已跳过；用 --force 接管",
     (
         "uninstall",
         "symlink",
-    ): "这是符号链接（可能指向源码仓库），不是 feidee 安装的，已保留；确认要删除时用 --force（只删除链接本身）",
+    ): "这是符号链接（可能指向源码仓库），不是 feidee-cli 安装的，已保留；确认要删除时用 --force（只删除链接本身）",
     ("uninstall", "modified"): "这份说明在安装后被修改过，为保留你的修改未删除；用 --force 删除",
-    ("uninstall", "unmanaged"): "这份说明不是 feidee skill install 安装的，未删除；用 --force 删除",
+    ("uninstall", "unmanaged"): "这份说明不是 feidee-cli skill install 安装的，未删除；用 --force 删除",
 }
 
 
@@ -118,12 +118,12 @@ def _state(base: Path, path: Path, text: str, record: dict[str, Any] | None) -> 
     try:
         content = f.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        # 读不了（权限、非 UTF-8 等）：按「不是 feidee 装的原样」处理，绝不自动覆盖
+        # 读不了（权限、非 UTF-8 等）：按「不是 feidee-cli 装的原样」处理，绝不自动覆盖
         return {"state": "modified" if record else "unmanaged", "unreadable": True, **extra}
     if content == text:
         return {"state": "up_to_date", **extra}
     if record and record.get("sha256") == _sha(content):
-        return {"state": "outdated", **extra}  # feidee 装的原样，只是版本旧
+        return {"state": "outdated", **extra}  # feidee-cli 装的原样，只是版本旧
     return {"state": "modified" if record else "unmanaged", **extra}
 
 
@@ -196,8 +196,8 @@ def install(
 ) -> list[dict[str, Any]]:
     """安装或更新。先检查所有目标，有任何一个无法安装就报错且不做任何修改（全有或全无）。
 
-    只覆盖 feidee 自己装、且未被改动的旧版本（outdated）；被修改过的（modified）、
-    不是 feidee 装的（unmanaged）、skill 目录本身是符号链接的，都跳过，--force 才覆盖。
+    只覆盖 feidee-cli 自己装、且未被改动的旧版本（outdated）；被修改过的（modified）、
+    不是 feidee-cli 装的（unmanaged）、skill 目录本身是符号链接的，都跳过，--force 才覆盖。
     """
     store = store or Store()
     text = skill_text()
@@ -278,8 +278,8 @@ def uninstall(
     force: bool = False,
     store: Store | None = None,
 ) -> list[dict[str, Any]]:
-    """卸载。只删除 feidee 装的、未被改动的副本（以安装记录为准）。
-    skill 目录本身是符号链接、被修改过的、不是 feidee 装的（即使内容与当前版本相同）默认保留，
+    """卸载。只删除 feidee-cli 装的、未被改动的副本（以安装记录为准）。
+    skill 目录本身是符号链接、被修改过的、不是 feidee-cli 装的（即使内容与当前版本相同）默认保留，
     --force 才删除（链接只删除链接本身）；目录里还有其他文件、或目录里没有 SKILL.md 时整体保留。"""
     store = store or Store()
     text = skill_text()
@@ -291,7 +291,7 @@ def uninstall(
             record = records.get(str(path))
             try:
                 if path.is_symlink():
-                    # feidee 只写真实目录、从不创建链接，所以这一定是用户自己的配置（如链接到源码仓库）
+                    # feidee-cli 只写真实目录、从不创建链接，所以这一定是用户自己的配置（如链接到源码仓库）
                     if not force:
                         link = {"target": os.readlink(path)}
                         results.append({**entry, **link, **_skip("uninstall", {}, "symlink", None)})
@@ -317,12 +317,12 @@ def uninstall(
                 via = st.get("via_symlink")
                 state = st["state"]
                 if state == "not_installed":
-                    # 目录在但没有 SKILL.md：没有 feidee 安装的内容可删，目录不是我们的，保留
+                    # 目录在但没有 SKILL.md：没有 feidee-cli 安装的内容可删，目录不是我们的，保留
                     records.pop(str(path), None)
                     results.append({**entry, "status": "not_installed"})
                     continue
                 if state == "up_to_date" and not record:
-                    # 内容与当前版本相同，但不是 feidee 装的（如 npx skills 装的、源码仓库里的原稿）：同样保留
+                    # 内容与当前版本相同，但不是 feidee-cli 装的（如 npx skills 装的、源码仓库里的原稿）：同样保留
                     state = "unmanaged"
                 if not force and state in ("modified", "unmanaged"):
                     results.append(_skip("uninstall", entry, state, via))
@@ -338,11 +338,11 @@ def uninstall(
 
 
 def auto_refresh(store: Store | None = None) -> dict[str, list[str]]:
-    """CLI 升级后第一次运行时调用：把 feidee 装的、未被改动的旧版本说明静默更新为当前版本。
+    """CLI 升级后第一次运行时调用：把 feidee-cli 装的、未被改动的旧版本说明静默更新为当前版本。
 
     每个 CLI 版本只检查一次（记录在 checked_version），平时只读一个小 JSON 文件。
     返回 {"updated": [...], "modified": [...], "failed": [...]}：
-    modified 是被本地修改过（或读不了）、因此未覆盖的位置；failed 是读写出错的位置（可稍后 `feidee skill install` 重试）。
+    modified 是被本地修改过（或读不了）、因此未覆盖的位置；failed 是读写出错的位置（可稍后 `feidee-cli skill install` 重试）。
     单个位置出错不影响其余位置，安装记录与 checked_version 总会保存。
     """
     store = store or Store()

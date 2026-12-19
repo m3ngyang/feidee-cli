@@ -13,7 +13,7 @@ lint:
 	black --check .
 
 sync-skill:
-	cp skills/feidee/SKILL.md src/feidee_cli/skill_data/SKILL.md
+	cp skills/feidee-cli/SKILL.md src/feidee_cli/skill_data/SKILL.md
 
 build:
 	rm -rf dist/

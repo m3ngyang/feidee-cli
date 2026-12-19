@@ -1,4 +1,4 @@
-"""feidee 命令行入口。
+"""feidee-cli 命令行入口。
 
 约定（面向 Agent）：
 - 成功：结果以 JSON 写到 stdout，退出码 0；
@@ -48,23 +48,23 @@ def show(state: State, data: Any, table: tuple[list[dict[str, Any]], list[tuple[
 
 
 @click.group(context_settings=CTX)
-@click.option("--book", "-b", envvar="FEIDEE_BOOK", help="账本名称或 ID（默认用 `feidee books use` 设置的账本）")
+@click.option("--book", "-b", envvar="FEIDEE_BOOK", help="账本名称或 ID（默认用 `feidee-cli books use` 设置的账本）")
 @click.option(
     "--output", "-o", "fmt", type=click.Choice(["json", "table"]), default="json", show_default=True, help="输出格式"
 )
 @click.option("--verbose", "-v", is_flag=True, help="打印 HTTP 调试日志到 stderr")
-@click.version_option(__version__, prog_name="feidee")
+@click.version_option(__version__, prog_name="feidee-cli")
 @click.pass_context
 def cli(ctx: click.Context, book: str | None, fmt: str, verbose: bool) -> None:
     """随手记 (sui.com) 命令行工具。默认输出 JSON，适合 AI Agent 调用。
 
     \b
     快速开始:
-      feidee auth login                 # 用随手记 App 扫码登录
-      feidee books list                 # 查看账本
-      feidee categories --type payout   # 查看支出科目
-      feidee tx add payout 25 -c 早餐 -a 微信钱包 -m "豆浆油条"
-      feidee tx list --month this -o table
+      feidee-cli auth login                 # 用随手记 App 扫码登录
+      feidee-cli books list                 # 查看账本
+      feidee-cli categories --type payout   # 查看支出科目
+      feidee-cli tx add payout 25 -c 早餐 -a 微信钱包 -m "豆浆油条"
+      feidee-cli tx list --month this -o table
     """
     if verbose:
         logging.basicConfig(level=logging.DEBUG, stream=sys.stderr, format="%(name)s: %(message)s")
@@ -76,7 +76,7 @@ def cli(ctx: click.Context, book: str | None, fmt: str, verbose: bool) -> None:
 
 
 def _refresh_skill() -> None:
-    """CLI 升级后第一次运行：自动更新 feidee 装的、未被改动的 Agent Skill（每个版本只检查一次）。
+    """CLI 升级后第一次运行：自动更新 feidee-cli 装的、未被改动的 Agent Skill（每个版本只检查一次）。
 
     刷新本身和事件输出都不能影响接下来的正常命令，所以整体包在 try/except 里。
     """
@@ -87,14 +87,14 @@ def _refresh_skill() -> None:
         if result["modified"]:
             output.event(
                 "warning",
-                message="这些位置的 feidee skill 被本地修改过，未自动更新到新版本；"
-                "`feidee skill status` 查看，`feidee skill install --force` 覆盖",
+                message="这些位置的 feidee-cli skill 被本地修改过，未自动更新到新版本；"
+                "`feidee-cli skill status` 查看，`feidee-cli skill install --force` 覆盖",
                 paths=result["modified"],
             )
         if result.get("failed"):
             output.event(
                 "warning",
-                message="这些位置的 feidee skill 自动更新失败（读写出错）；检查权限后运行 `feidee skill install` 重试",
+                message="这些位置的 feidee-cli skill 自动更新失败（读写出错）；检查权限后运行 `feidee-cli skill install` 重试",
                 paths=result["failed"],
             )
     except Exception as e:  # 自动更新或输出失败都不能影响正常命令
@@ -486,9 +486,9 @@ def tx_add(
 
     \b
     例:
-      feidee tx add payout 32.5 -c 午餐 -a 招商银行 -m 牛肉面
-      feidee tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
-      feidee tx add transfer 500 -a 招商银行 --to-account 微信钱包
+      feidee-cli tx add payout 32.5 -c 午餐 -a 招商银行 -m 牛肉面
+      feidee-cli tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
+      feidee-cli tx add transfer 500 -a 招商银行 --to-account 微信钱包
     """
     spec = dict(
         type=tx_type,
@@ -620,7 +620,9 @@ def tx_update(
 def tx_delete(state: State, tx_ids: tuple[str, ...], yes: bool, dry_run: bool) -> None:
     """删除流水（可多个 ID）。删除后无法通过本工具恢复。"""
     if not yes and not dry_run:
-        raise InvalidArgument("删除需要 --yes 确认", hint="先用 `feidee tx get ID` 或 `--dry-run` 确认是要删除的记录")
+        raise InvalidArgument(
+            "删除需要 --yes 确认", hint="先用 `feidee-cli tx get ID` 或 `--dry-run` 确认是要删除的记录"
+        )
     output.emit_json(state.app.delete_tx(list(tx_ids), dry_run=dry_run))
 
 
@@ -707,9 +709,9 @@ def skill() -> None:
 
     \b
     默认装到两个位置，覆盖绝大多数 agent：
-      ~/.claude/skills/feidee   Claude Code
-      ~/.agents/skills/feidee   Agent Skills 通用目录（Codex、Cursor、Gemini CLI、GitHub Copilot、OpenCode 等）
-    不支持 skill 的 agent：用 `feidee skill show` 把说明放进它的系统提示词或 AGENTS.md。
+      ~/.claude/skills/feidee-cli   Claude Code
+      ~/.agents/skills/feidee-cli   Agent Skills 通用目录（Codex、Cursor、Gemini CLI、GitHub Copilot、OpenCode 等）
+    不支持 skill 的 agent：用 `feidee-cli skill show` 把说明放进它的系统提示词或 AGENTS.md。
     """
 
 
@@ -736,13 +738,13 @@ def _skill_target_options(f):
 @click.option(
     "--force",
     is_flag=True,
-    help="覆盖被修改过或不是 feidee 装的内容；skill 目录本身是符号链接时替换为独立副本",
+    help="覆盖被修改过或不是 feidee-cli 装的内容；skill 目录本身是符号链接时替换为独立副本",
 )
 def skill_install(agent: str, project: bool, directory: Path | None, force: bool) -> None:
     """安装或更新 skill。
 
-    升级 feidee 后，由 feidee 安装且未被改动的副本会在下次运行任意 feidee 命令时自动更新；
-    被修改过、不是 feidee 装的、或经由符号链接的已有内容不会被覆盖，需要时加 --force。
+    升级 feidee-cli 后，由 feidee-cli 安装且未被改动的副本会在下次运行任意 feidee-cli 命令时自动更新；
+    被修改过、不是 feidee-cli 装的、或经由符号链接的已有内容不会被覆盖，需要时加 --force。
     """
     results = skill_mod.install(agent, project, directory, force)
     output.emit_json(
@@ -757,9 +759,9 @@ def skill_install(agent: str, project: bool, directory: Path | None, force: bool
 
 @skill.command("uninstall", context_settings=CTX)
 @_skill_target_options
-@click.option("--force", is_flag=True, help="也删除符号链接（只删链接本身）、被修改过的、不是 feidee 装的内容")
+@click.option("--force", is_flag=True, help="也删除符号链接（只删链接本身）、被修改过的、不是 feidee-cli 装的内容")
 def skill_uninstall(agent: str, project: bool, directory: Path | None, force: bool) -> None:
-    """卸载 skill。只删除 feidee 装的、未被改动的副本：符号链接、被修改过的、不是 feidee 装的（即使内容相同）
+    """卸载 skill。只删除 feidee-cli 装的、未被改动的副本：符号链接、被修改过的、不是 feidee-cli 装的（即使内容相同）
     默认保留，--force 才删除（符号链接只删除链接本身）；目录里有其他文件时保留不动。"""
     output.emit_json({"skill": skill_mod.NAME, "results": skill_mod.uninstall(agent, project, directory, force)})
 
@@ -771,9 +773,9 @@ def skill_status(agent: str, project: bool, directory: Path | None) -> None:
 
     \b
     up_to_date     与当前 CLI 自带的说明一致
-    outdated       feidee 装的旧版本、未被改动（升级 CLI 后下次运行任意命令会自动更新）
-    modified       feidee 装的，但之后被修改过（不会自动覆盖，install --force 覆盖）
-    unmanaged      不是 feidee 装的（如 npx skills、手动复制），内容不同
+    outdated       feidee-cli 装的旧版本、未被改动（升级 CLI 后下次运行任意命令会自动更新）
+    modified       feidee-cli 装的，但之后被修改过（不会自动覆盖，install --force 覆盖）
+    unmanaged      不是 feidee-cli 装的（如 npx skills、手动复制），内容不同
     not_installed  未安装；symlink  skill 目录本身是符号链接
     """
     output.emit_json(
@@ -844,8 +846,8 @@ def api_cmd(
     """直接调用随手记接口（探索/调试用），例如:
 
     \b
-      feidee api /tally/new.rmi -d opt=someYearSum -d beginYear=2026 -d endYear=2026
-      feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d scene=Common
+      feidee-cli api /tally/new.rmi -d opt=someYearSum -d beginYear=2026 -d endYear=2026
+      feidee-cli -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d scene=Common
     """
     from . import jsonish
 
@@ -930,7 +932,7 @@ for _cmd in cli.commands.values():
 
 def main(argv: list[str] | None = None) -> None:
     try:
-        rv = cli.main(args=argv, prog_name="feidee", standalone_mode=False)
+        rv = cli.main(args=argv, prog_name="feidee-cli", standalone_mode=False)
         sys.exit(rv if isinstance(rv, int) else 0)
     except FeideeError as e:
         output.emit_error(e)

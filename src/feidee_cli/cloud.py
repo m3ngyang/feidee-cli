@@ -133,7 +133,7 @@ class CloudClient:
         _retry: bool = True,
     ) -> Any:
         url = path if path.startswith("http") else API_URL + (path if path.startswith("/") else "/" + path)
-        # Bearer token 只能发给云账本接口本身，拒绝其他主机（例如 `feidee api --cloud https://evil/...`）
+        # Bearer token 只能发给云账本接口本身，拒绝其他主机（例如 `feidee-cli api --cloud https://evil/...`）
         if url != API_URL and not url.startswith(API_URL + "/"):
             raise InvalidArgument(f"只允许请求 {API_URL}，拒绝: {url}")
         headers = {

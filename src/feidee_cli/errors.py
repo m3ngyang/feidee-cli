@@ -34,7 +34,7 @@ class AuthRequired(FeideeError):
     exit_code = 3
 
     def __init__(self, message: str = "未登录或登录已过期", **kw: Any):
-        kw.setdefault("hint", "运行 `feidee auth login` 扫码登录")
+        kw.setdefault("hint", "运行 `feidee-cli auth login` 扫码登录")
         super().__init__(message, **kw)
 
 
@@ -60,5 +60,5 @@ class NetworkError(ApiError):
     exit_code = 6
 
     def __init__(self, message: str, **kw):
-        kw.setdefault("hint", "检查网络后重试；如果是写操作，重试前先用 `feidee tx list` 确认是否已写入")
+        kw.setdefault("hint", "检查网络后重试；如果是写操作，重试前先用 `feidee-cli tx list` 确认是否已写入")
         super().__init__(message, **kw)

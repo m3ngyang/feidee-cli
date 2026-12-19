@@ -258,7 +258,7 @@ class FeideeClient:
                 last = None
             time.sleep(poll_interval)
         else:
-            raise FeideeError("等待扫码超时", hint="重新运行 `feidee auth login`")
+            raise FeideeError("等待扫码超时", hint="重新运行 `feidee-cli auth login`")
         d = self._login_get(
             "/qr_login.do", {"uuid": qr["uuid"], "sign": sha1_hex(qr["uuid"] + vc["vccode"]), "uid": vc["uid"]}
         )
