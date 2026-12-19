@@ -30,7 +30,7 @@ def _norm(s: str) -> str:
 
 
 def _brief(item: dict[str, Any]) -> dict[str, Any]:
-    keys = ("id", "name", "type", "parent_name", "group")
+    keys = ("id", "name", "type", "parent_name", "group", "currency", "kind", "hidden")
     return {k: item[k] for k in keys if item.get(k) is not None}
 
 
@@ -44,8 +44,8 @@ def resolve(kind: str, query: str | int, items: list[dict[str, Any]], *, cat_typ
     q = str(query).strip()
     m = re.fullmatch(r"#?(\d+)", q)
     if m:
-        iid = int(m.group(1))
-        hits = [i for i in pool if i.get("id") == iid]
+        iid = m.group(1)  # 经典账本 ID 是数字，神象云账本是字符串，统一按字符串比较
+        hits = [i for i in pool if str(i.get("id")) == iid]
         if len(hits) == 1:
             return _check_leaf(kind, hits[0], items, leaf_only)
         if not hits and not any(_norm(i.get("name", "")) == _norm(q) for i in pool):
@@ -63,6 +63,10 @@ def resolve(kind: str, query: str | int, items: list[dict[str, Any]], *, cat_typ
         leaves = [i for i in exact if i.get("is_leaf", True)]
         if leaves:
             exact = leaves
+    if len(exact) > 1:
+        visible = [i for i in exact if not i.get("hidden")]
+        if visible:
+            exact = visible
     if len(exact) == 1:
         return _check_leaf(kind, exact[0], items, leaf_only)
     if len(exact) > 1:

@@ -206,12 +206,13 @@ def books() -> None:
 @click.option("--refresh", is_flag=True, help="忽略缓存")
 @pass_state
 def books_list(state: State, refresh: bool) -> None:
-    """列出所有账本。"""
+    """列出所有账本：kind=classic 为经典账本，kind=cloud 为神象云账本。"""
     data = state.app.books(refresh=refresh)
     cfg = state.app.store.load_config()
     for b in data:
-        b["default"] = b["id"] == cfg.get("book_id")
-    show(state, data, (data, [("id", "ID"), ("name", "账本"), ("default", "默认")]))
+        b["default"] = str(b["id"]) == str(cfg.get("book_id"))
+    rows = [dict(b, kind_name="神象云" if b.get("kind") == "cloud" else "经典") for b in data]
+    show(state, data, (rows, [("id", "ID"), ("name", "账本"), ("kind_name", "类型"), ("currency", "币种"), ("default", "默认")]))
 
 
 @books.command("use", context_settings=CTX)
@@ -231,7 +232,8 @@ def meta_cmd(state: State, refresh: bool) -> None:
     """当前账本的全部基础数据：科目、账户、成员、项目、商家。"""
     app = state.app
     m = app.meta(refresh=refresh)
-    output.emit_json({"book_id": app.ensure_book(), **m})
+    book = app.selected_book()
+    output.emit_json({"book_id": app.ensure_book(), "book_kind": (book or {}).get("kind", "classic"), **m})
 
 
 @cli.command("categories", context_settings=CTX)
@@ -267,7 +269,7 @@ def _simple_list(kind: str, label: str):
         items = state.app.meta(refresh=refresh)[kind]
         cols = [("id", "ID"), ("name", label)]
         if kind == "accounts":
-            cols.append(("group", "分组"))
+            cols += [("group", "分组"), ("currency", "币种"), ("balance", "余额")]
         show(state, items, (items, cols))
 
     cmd.__doc__ = f"{label}列表。"
@@ -315,11 +317,11 @@ def tx_list(state: State, from_, to, month, types, categories, accounts, members
 
 
 @tx.command("get", context_settings=CTX)
-@click.argument("tx_id", type=int)
+@click.argument("tx_id")
 @click.option("--date", "on", help="该流水的日期，可大幅加快查找")
 @click.option("--days", default=90, show_default=True, help="未给 --date 时向前搜索的天数")
 @pass_state
-def tx_get(state: State, tx_id: int, on: str | None, days: int) -> None:
+def tx_get(state: State, tx_id: str, on: str | None, days: int) -> None:
     """按 ID 查看一条流水。"""
     output.emit_json(state.app.get_tx(tx_id, models.parse_day(on) if on else None, days))
 
@@ -330,6 +332,7 @@ def _tx_fields(f):
     f = click.option("--store", help="商家")(f)
     f = click.option("--project", help="项目")(f)
     f = click.option("--member", help="成员")(f)
+    f = click.option("--to-amount", help="转入金额（仅神象云账本跨币种转账；默认按实时汇率换算）")(f)
     f = click.option("--to-account", help="转入账户（仅转账）")(f)
     f = click.option("--account", "-a", help="账户（转账时为转出账户）")(f)
     f = click.option("--category", "-c", help="科目，二级科目名、`一级/二级` 或 ID")(f)
@@ -342,7 +345,7 @@ def _tx_fields(f):
 @_tx_fields
 @click.option("--dry-run", is_flag=True, help="只解析校验并显示将提交的内容，不真正记账")
 @pass_state
-def tx_add(state: State, tx_type, amount, category, account, to_account, member, project, store, time_, memo, dry_run) -> None:
+def tx_add(state: State, tx_type, amount, category, account, to_account, to_amount, member, project, store, time_, memo, dry_run) -> None:
     """记一笔。TYPE: payout(支出) / income(收入) / transfer(转账)；AMOUNT 为正数。
 
     \b
@@ -351,7 +354,7 @@ def tx_add(state: State, tx_type, amount, category, account, to_account, member,
       feidee tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
       feidee tx add transfer 500 -a 招商银行 --to-account 微信钱包
     """
-    spec = dict(type=tx_type, amount=amount, category=category, account=account, to_account=to_account,
+    spec = dict(type=tx_type, amount=amount, category=category, account=account, to_account=to_account, to_amount=to_amount,
                 member=member, project=project, store=store, time=time_, memo=memo)
     output.emit_json(state.app.add_tx(spec, dry_run=dry_run))
 
@@ -401,25 +404,28 @@ def tx_batch(state: State, file, dry_run: bool) -> None:
 
 
 @tx.command("update", context_settings=CTX)
-@click.argument("tx_id", type=int)
+@click.argument("tx_id")
 @click.option("--amount", help="新金额")
 @_tx_fields
 @click.option("--date", "on", help="该流水【原来】的日期，用于定位")
 @click.option("--days", default=90, show_default=True, help="未给 --date 时向前搜索的天数")
 @click.option("--dry-run", is_flag=True)
 @pass_state
-def tx_update(state: State, tx_id, amount, category, account, to_account, member, project, store, time_, memo, on, days, dry_run) -> None:
-    """修改一条流水，只改动给出的字段。member/project/store 传 none 可清空。不能改交易类型。"""
-    changes = dict(amount=amount, category=category, account=account, to_account=to_account, member=member,
-                   project=project, store=store, time=time_, memo=memo)
+def tx_update(state: State, tx_id, amount, category, account, to_account, to_amount, member, project, store, time_, memo, on, days, dry_run) -> None:
+    """修改一条流水，只改动给出的字段。不能改交易类型。
+
+    经典账本中 member/project/store 传 none 可清空（神象云账本暂不支持清空）。
+    """
+    changes = dict(amount=amount, category=category, account=account, to_account=to_account, to_amount=to_amount,
+                   member=member, project=project, store=store, time=time_, memo=memo)
     output.emit_json(state.app.update_tx(tx_id, changes, models.parse_day(on) if on else None, days, dry_run=dry_run))
 
 
 @tx.command("delete", context_settings=CTX)
-@click.argument("tx_ids", type=int, nargs=-1, required=True)
+@click.argument("tx_ids", nargs=-1, required=True)
 @click.option("--yes", is_flag=True, help="确认删除（必填，防误删）")
 @pass_state
-def tx_delete(state: State, tx_ids: tuple[int, ...], yes: bool) -> None:
+def tx_delete(state: State, tx_ids: tuple[str, ...], yes: bool) -> None:
     """删除流水（可多个 ID）。删除后无法通过本工具恢复。"""
     if not yes:
         raise InvalidArgument("删除需要 --yes 确认", hint="先用 `feidee tx get ID` 确认是要删除的记录")
@@ -443,15 +449,8 @@ def report_monthly(state: State, year, from_year, to_year) -> None:
     y = models.now_cn().year
     begin = from_year or year or y
     end = to_year or year or (y if not from_year else max(from_year, y))
-    app = state.app
-    app.ensure_book()
-    rows = models.normalize_year_sum(app.client.year_sum(begin, end))
-    rows = [r for r in rows if begin <= int(r["month"][:4]) <= end]
-    data = {
-        "from_year": begin, "to_year": end, "months": rows,
-        "totals": {"income": round(sum(r["income"] for r in rows), 2), "payout": round(sum(r["payout"] for r in rows), 2)},
-    }
-    show(state, data, (rows, [("month", "月份"), ("income", "收入"), ("payout", "支出"), ("balance", "结余")]))
+    data = state.app.report_monthly(begin, end)
+    show(state, data, (data["months"], [("month", "月份"), ("income", "收入"), ("payout", "支出"), ("balance", "结余")]))
 
 
 @report.command("category", context_settings=CTX)
@@ -459,19 +458,12 @@ def report_monthly(state: State, year, from_year, to_year) -> None:
 @click.option("--to")
 @click.option("--month", help="YYYY-MM / this / last")
 @click.option("--type", "ctype", type=click.Choice(["payout", "income", "all"]), default="all", show_default=True)
-@click.option("--param", "params", multiple=True, help="附加接口参数 key=value")
+@click.option("--param", "params", multiple=True, help="附加接口参数 key=value（仅经典账本）")
 @pass_state
 def report_category(state: State, from_, to, month, ctype, params) -> None:
     """按科目汇总收支（一级科目 + 子科目明细）。"""
     begin, end = date_range(from_, to, month)
-    app = state.app
-    app.ensure_book()
-    raw = app.client.report("daily", beginDate=begin.strftime("%Y.%m.%d"), endDate=end.strftime("%Y.%m.%d"), **parse_kv(params))
-    data: dict[str, Any] = {"range": {"from": begin.isoformat(), "to": end.isoformat()}, **models.normalize_category_report(raw)}
-    if ctype != "all":
-        drop = "income" if ctype == "payout" else "payout"
-        data.pop(drop)
-        data.pop(f"{drop}_total")
+    data = state.app.report_category(begin, end, ctype, parse_kv(params))
     rows = [dict(r, kind=k) for k in ("payout", "income") if k in data for r in data[k]]
     show(state, data, (rows, [("kind", "类型"), ("name", "科目"), ("total", "金额")]))
 
@@ -480,9 +472,7 @@ def report_category(state: State, from_, to, month, ctype, params) -> None:
 @pass_state
 def report_assets(state: State) -> None:
     """资产负债：各账户余额。"""
-    app = state.app
-    app.ensure_book()
-    data = models.normalize_asset_report(app.client.report("asset"))
+    data = state.app.report_assets()
     rows = [dict(r, kind="资产") for r in data["assets"]] + [dict(r, kind="负债") for r in data["liabilities"]]
     show(state, data, (rows, [("kind", "类型"), ("name", "账户"), ("amount", "金额"), ("currency", "币种")]))
 
@@ -494,66 +484,74 @@ def report_assets(state: State) -> None:
 @click.option("--month")
 @pass_state
 def report_account(state: State, account, from_, to, month) -> None:
-    """账户对账：某账户每日流入、流出与余额（只列出有发生额的日期）。"""
+    """账户对账：某账户每日流入、流出（经典账本另有当日余额），只列出有发生额的日期。"""
     begin, end = date_range(from_, to, month)
-    app = state.app
-    acc = app.lookup("account", account)
-    rows: list[dict[str, Any]] = []
-    page, pages = 1, 1
-    while page <= pages and page <= 100:
-        raw = app.client.report("compare", cardId=acc["id"], beginDate=begin.strftime("%Y.%m.%d"),
-                                endDate=end.strftime("%Y.%m.%d"), page=page)
-        r = models.lower_keys(raw) if isinstance(raw, dict) else {}
-        pages = int(r.get("pagecount") or 1)
-        rows += [models.normalize_compare_row(x) for x in r.get("list") or []]
-        page += 1
-    data = {"account": {"id": acc["id"], "name": acc["name"]}, "range": {"from": begin.isoformat(), "to": end.isoformat()}, "days": rows}
-    data["totals"] = {"inflow": round(sum(r["inflow"] for r in rows), 2), "outflow": round(sum(r["outflow"] for r in rows), 2)}
-    show(state, data, (rows, [("date", "日期"), ("inflow", "流入"), ("outflow", "流出"), ("day_change", "当日变动"),
-                              ("balance", "余额")]))
+    data = state.app.report_account(account, begin, end)
+    show(state, data, (data["days"], [("date", "日期"), ("inflow", "流入"), ("outflow", "流出"), ("day_change", "当日变动"),
+                                      ("balance", "余额")]))
 
 
 # ======================= 导出 / 原始接口 =======================
 
 @cli.command("export", context_settings=CTX)
-@click.option("--out", "out", type=click.Path(dir_okay=False, path_type=Path), help="保存路径，默认 ./feidee-<账本ID>-<范围>.xls")
+@click.option("--out", "out", type=click.Path(dir_okay=False, path_type=Path), help="保存路径，默认 ./feidee-<账本ID>-<范围>.xls(x)")
 @click.option("--from", "from_", help="开始日期；不给日期范围时导出全部")
 @click.option("--to", help="结束日期")
 @click.option("--month", help="YYYY-MM / this / last")
 @click.option("--type", "ctype", type=click.Choice(["payout", "income", "transfer"]), help="只导出某类交易（需配合日期范围）")
 @pass_state
 def export_cmd(state: State, out: Path | None, from_, to, month, ctype) -> None:
-    """导出流水为 Excel (.xls)，格式同随手记网页版导出。"""
+    """导出流水为 Excel，格式同随手记网页端导出。
+
+    经典账本导出 .xls；神象云账本导出 .xlsx（服务端异步生成，并会在网页端「数据导出」记录中留下一条）。
+    """
     app = state.app
     book_id = app.ensure_book()
-    if from_ or to or month or ctype:
+    begin = end = None
+    if from_ or to or month:
         begin, end = date_range(from_, to, month)
-        filters = {"mids": models.TYPE_CODES[ctype]} if ctype else None
-        content, _ = app.client.export_range_xls(begin, end, filters)
-        scope = f"{begin:%Y%m%d}-{end:%Y%m%d}"
-    else:
-        content, _ = app.client.export_xls()
-        scope = "all"
-    path = out or Path(f"feidee-{book_id or 'book'}-{scope}.xls")
+    elif ctype and not app.cloud_book():
+        raise InvalidArgument("--type 需要配合日期范围使用")
+    content, ext, scope = app.export(begin, end, ctype)
+    path = out or Path(f"feidee-{book_id or 'book'}-{scope}.{ext}")
     path.write_bytes(content)
     output.emit_json({"file": str(path.resolve()), "bytes": len(content), "scope": scope})
 
 
-@cli.command("api", context_settings=CTX, short_help="直接调用网页版接口（探索/调试用）")
+@cli.command("api", context_settings=CTX, short_help="直接调用随手记接口（探索/调试用）")
 @click.argument("path")
-@click.option("--method", "-X", type=click.Choice(["GET", "POST"], case_sensitive=False), default="POST", show_default=True)
-@click.option("--data", "-d", "pairs", multiple=True, help="表单参数 key=value，可多次")
+@click.option("--method", "-X", type=click.Choice(["GET", "POST", "PATCH", "DELETE"], case_sensitive=False), default=None,
+              help="默认：经典接口 POST；--cloud 时有 --json 为 POST，否则 GET")
+@click.option("--data", "-d", "pairs", multiple=True, help="经典接口为表单参数，--cloud 时为查询参数；key=value，可多次")
+@click.option("--json", "json_body", help="--cloud 时的 JSON 请求体")
+@click.option("--cloud", is_flag=True, help="调用神象云接口 yun.feidee.net（自动签名，并带上当前神象云账本）")
 @click.option("--full", is_flag=True, help="非 JSON 响应时输出全文（默认截断到 4000 字符）")
 @pass_state
-def api_cmd(state: State, path: str, method: str, pairs: tuple[str, ...], full: bool) -> None:
-    """直接调用网页版接口（探索/调试用），例如:
+def api_cmd(state: State, path: str, method: str | None, pairs: tuple[str, ...], json_body: str | None, cloud: bool, full: bool) -> None:
+    """直接调用随手记接口（探索/调试用），例如:
 
     \b
       feidee api /tally/new.rmi -d opt=someYearSum -d beginYear=2026 -d endYear=2026
+      feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d scene=Common
     """
     from . import jsonish
 
     app = state.app
+    if cloud:
+        cb = app.cloud_book()
+        body = None
+        if json_body:
+            try:
+                body = json.loads(json_body)
+            except ValueError as e:
+                raise InvalidArgument(f"--json 不是合法 JSON: {e}") from None
+        m = (method or ("POST" if body is not None else "GET")).upper()
+        data = app.cloud.call(m, path, book=cb.id if cb else None, params=parse_kv(pairs) or None, body=body)
+        output.emit_json({"data": data})
+        return
+    if json_body:
+        raise InvalidArgument("--json 只用于 --cloud")
+    method = method or "POST"
     app.ensure_book()
     data = parse_kv(pairs)
     method = method.upper()

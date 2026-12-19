@@ -12,7 +12,9 @@ description: 用 feidee 命令行操作用户的随手记 (sui.com) 账本：记
 
 1. **确认登录**：`feidee auth status`。`logged_in: false` 或任意命令返回 `AUTH_REQUIRED`（退出码 3）时，
    请用户执行 `feidee auth login --open`（会弹出二维码，用户用随手记 App 扫码确认）。不要尝试替用户输入密码。
-2. **确认账本**：`feidee books list`。用户有多个账本时，用 `-b 账本名` 指定，或先 `feidee books use 账本名` 设为默认。
+2. **确认账本**：`feidee books list`。账本分两类：`kind=classic`（经典账本）和 `kind=cloud`（神象云账本，
+   随手记较新的云端账本，用户当前在用的通常是这类）。用户有多个账本时，用 `-b 账本名` 指定，
+   或先 `feidee books use 账本名` 设为默认。两类账本命令完全一样。
 3. **查基础数据**（有缓存，便宜）：`feidee categories --type payout --tree`、`feidee accounts`。
    记账时科目必须用**二级科目**；同名科目要写成 `一级/二级`，或直接用 ID。
 4. **写操作先预演**：`feidee tx add ... --dry-run` 检查解析出的科目、账户、时间是否正确，再去掉 `--dry-run` 正式提交。
@@ -49,6 +51,14 @@ feidee report account 招商银行 --month this  # 单账户每日对账
 ```
 
 需要给用户看表格时加 `-o table`；自己解析时保持默认 JSON。
+
+## 神象云账本的差异
+
+- ID 是字符串，原样传回即可。
+- 多币种：每笔流水有 `currency`（账户币种）；外币流水另有 `book_amount`（按账本本位币折算）。
+  `tx list` 的 `totals` 按本位币汇总，多币种时附 `by_currency`。向用户报告金额时带上币种。
+- 跨币种转账：默认按实时汇率换算转入金额；用户说了到账金额时用 `--to-amount` 指定。
+- 修改时不能清空成员 / 项目 / 商家；`export` 生成 .xlsx，会在随手记网页端「数据导出」记录里留下一条。
 
 ## 错误处理
 

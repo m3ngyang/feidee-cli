@@ -30,6 +30,9 @@ def mock():
     with responses.RequestsMock(assert_all_requests_are_fired=False) as r:
         r.get(f"{WWW}/tally/new.do", body=(FIX / "tally_new.html").read_text(), content_type="text/html")
         r.get(f"{WWW}/report_index.do", body=(FIX / "report_index.html").read_text(), content_type="text/html")
+        # 神象云：没有云账本
+        r.get(f"{LOGIN}/auth", json={"resCode": "0", "object": {"token": "tok", "expires": 3600}})
+        r.get("https://yun.feidee.net/cab-service-ws/v2/user/account-books", json={"data": [], "paging": {"has_more": False}})
         yield r
 
 

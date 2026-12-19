@@ -1,43 +1,82 @@
-"""业务层：账本选择、元数据缓存、名称解析、流水增删改查。CLI 只负责参数与输出。"""
+"""业务层：账本选择、元数据缓存、名称解析、流水增删改查、报表。CLI 只负责参数与输出。
+
+账本分两类：
+- classic：老网页版 www.sui.com 可见的账本，走 client.FeideeClient；
+- cloud：神象云账本，老网页版看不到，走 cloud.CloudClient（见 cloud_book.CloudBook）。
+App 根据当前选中账本的类型把操作分派给对应实现，输出结构保持一致。
+"""
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from datetime import date, timedelta
 from typing import Any
 
-from . import models
+from . import models, output
 from .client import TRAN_KINDS, FeideeClient
-from .errors import ApiError, FeideeError, InvalidArgument, NotFound
+from .cloud import CloudClient
+from .cloud_book import CloudBook
+from .errors import ApiError, AuthRequired, FeideeError, InvalidArgument, NotFound
 from .resolver import resolve
 from .store import Store
 
 BOOKS_TTL = 6 * 3600
 META_TTL = 12 * 3600
 MAX_PAGES = 500
+BOOKS_CACHE = "books-v2"
+
+log = logging.getLogger("feidee")
+_UNSET = object()
 
 
 class App:
     def __init__(self, store: Store | None = None, client: FeideeClient | None = None, book: str | None = None):
         self.store = store or Store()
         self.client = client or FeideeClient(self.store)
+        self.cloud = CloudClient(self.client.http, self.store)
         cfg = self.store.load_config()
         self.book_query: str | None = book or os.environ.get("FEIDEE_BOOK") or (str(cfg["book_id"]) if cfg.get("book_id") else None)
         self._book_id: int | None = None
         self._meta: dict[str, Any] | None = None
         self._write_checked = False
+        self._selected: Any = _UNSET
+        self._cloud_book: CloudBook | None = None
 
     # ================= 账本 =================
 
     def books(self, refresh: bool = False) -> list[dict[str, Any]]:
-        books = None if refresh else self.store.cache_get("books", BOOKS_TTL)
-        if books is None:
-            books = self.client.list_books()
-            self.store.cache_set("books", books)
-            current = next((b["id"] for b in books if b.get("current")), None)
+        """经典账本 + 神象云账本。某一类拉取失败（登录失效除外）时只返回另一类并记录警告。"""
+        books = None if refresh else self.store.cache_get(BOOKS_CACHE, BOOKS_TTL)
+        if books is not None:
+            return books
+        classic: list[dict[str, Any]] = []
+        cloud: list[dict[str, Any]] = []
+        errors: list[FeideeError] = []
+        try:
+            classic = [{**b, "kind": "classic"} for b in self.client.list_books()]
+            current = next((b["id"] for b in classic if b.get("current")), None)
             if current:
                 self.store.update_session(server_book_id=current)
+        except AuthRequired:
+            raise
+        except FeideeError as e:
+            errors.append(e)
+            output.event("warning", message=f"经典账本列表获取失败: {e.message}")
+        try:
+            for b in self.cloud.list_books():
+                cloud.append({"id": str(b["id"]), "name": models.text(b.get("name")), "kind": "cloud", "current": False,
+                              "currency": (b.get("currency") or {}).get("code")})
+        except AuthRequired:
+            raise
+        except FeideeError as e:
+            errors.append(e)
+            output.event("warning", message=f"神象云账本列表获取失败: {e.message}")
+        if not classic and not cloud and errors:
+            raise errors[0]
+        books = classic + cloud
+        self.store.cache_set(BOOKS_CACHE, books)
         return books
 
     def resolve_book(self, query: str) -> dict[str, Any]:
@@ -46,12 +85,29 @@ class App:
         except NotFound:
             return resolve("book", query, self.books(refresh=True))
 
-    def ensure_book(self, for_write: bool = False) -> int | None:
+    def selected_book(self) -> dict[str, Any] | None:
+        """--book / FEIDEE_BOOK / 默认账本解析出的账本；都没设置时为 None（使用经典网页版的当前账本）。"""
+        if self._selected is _UNSET:
+            self._selected = self.resolve_book(self.book_query) if self.book_query else None
+        return self._selected
+
+    def cloud_book(self) -> CloudBook | None:
+        book = self.selected_book()
+        if book and book.get("kind") == "cloud":
+            if self._cloud_book is None:
+                self._cloud_book = CloudBook(self, book)
+            return self._cloud_book
+        return None
+
+    def ensure_book(self, for_write: bool = False) -> int | str | None:
         """确保服务端会话处于目标账本；返回账本 ID（未指定账本时返回服务端当前账本，可能为 None）。
 
         写操作前（for_write）会显式再切换一次账本：当前账本是服务端会话状态，
         本地记录万一与之不一致，记账会落到错误的账本里，多一次请求换取确定性。
         """
+        cb = self.cloud_book()
+        if cb:
+            return cb.id  # 云账本通过请求头指定账本，无需切换
         if for_write and not self._write_checked:
             self._write_checked = True
             book_id = self.ensure_book()
@@ -64,8 +120,8 @@ class App:
         if self._book_id is not None:
             return self._book_id
         server_book = self.store.load_session().get("server_book_id")
-        if self.book_query:
-            book = self.resolve_book(self.book_query)
+        book = self.selected_book()
+        if book:
             if server_book != book["id"]:
                 self.client.switch_book(book["id"])
             self._book_id = book["id"]
@@ -75,16 +131,23 @@ class App:
 
     def use_book(self, query: str) -> dict[str, Any]:
         book = self.resolve_book(query)
-        self.client.switch_book(book["id"])
-        self.store.save_config(book_id=book["id"], book_name=book["name"])
+        if book.get("kind", "classic") == "classic":
+            self.client.switch_book(book["id"])
+            self._book_id = book["id"]
+        self.store.save_config(book_id=book["id"], book_name=book["name"], book_kind=book.get("kind", "classic"))
         self.book_query = str(book["id"])
-        self._book_id = book["id"]
+        self._selected = book
+        self._cloud_book = None
         return book
 
     # ================= 基础数据 =================
 
     def meta(self, refresh: bool = False) -> dict[str, Any]:
         if self._meta is not None and not refresh:
+            return self._meta
+        cb = self.cloud_book()
+        if cb:
+            self._meta = cb.meta(refresh=refresh)
             return self._meta
         book_id = self.ensure_book()
         key = f"meta-{book_id or 'default'}"
@@ -141,6 +204,11 @@ class App:
                 accounts: tuple[str, ...] = (), members: tuple[str, ...] = (), projects: tuple[str, ...] = (),
                 stores: tuple[str, ...] = (), keyword: str | None = None, limit: int | None = None,
                 sort: str = "time", ascending: bool = False, extra: dict[str, str] | None = None) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.list_tx(begin, end, types=types, categories=categories, accounts=accounts, members=members,
+                              projects=projects, stores=stores, keyword=keyword, limit=limit, sort=sort,
+                              ascending=ascending, extra=extra)
         self.ensure_book()
         filters: dict[str, Any] = {
             "cids": self._ids("category", categories),
@@ -182,6 +250,7 @@ class App:
         return {
             "range": {"from": begin.isoformat(), "to": end.isoformat()},
             "book_id": self._book_id,
+            "book_kind": "classic",
             "count": len(items),
             "truncated": truncated,
             "totals": {"income": income, "payout": payout, "balance": round(income - payout, 2)},
@@ -189,7 +258,8 @@ class App:
             "transactions": items,
         }
 
-    def find_raw(self, tx_id: int, on: date | None = None, days_back: int = 90) -> dict[str, Any]:
+    def find_raw(self, tx_id: int | str, on: date | None = None, days_back: int = 90) -> dict[str, Any]:
+        tx_id = _classic_id(tx_id)
         self.ensure_book()
         if on:
             begin = end = on
@@ -204,13 +274,21 @@ class App:
             hint="用 --date 指定该流水的日期，或用 --days 扩大搜索范围",
         )
 
-    def get_tx(self, tx_id: int, on: date | None = None, days_back: int = 90) -> dict[str, Any]:
+    def get_tx(self, tx_id: int | str, on: date | None = None, days_back: int = 90) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.get_tx(str(tx_id), on, days_back)
         return models.normalize_tally(self.find_raw(tx_id, on, days_back), self.store_names())
 
     # ================= 流水写入 =================
 
     def build_tx(self, spec: dict[str, Any]) -> tuple[str, dict[str, str], dict[str, Any]]:
         """校验并解析一笔记账请求，返回 (类型, 接口表单, 解析后的可读预览)。不发请求（元数据除外）。"""
+        cb = self.cloud_book()
+        if cb:
+            return cb.build_tx(spec)
+        if spec.get("to_amount") not in (None, ""):
+            raise InvalidArgument("--to-amount 只用于神象云账本的跨币种转账")
         kind = models.norm_type(str(spec.get("type") or "payout"))
         amount = _parse_amount(spec.get("amount"))
         when = models.parse_time(spec.get("time"))
@@ -249,20 +327,31 @@ class App:
         return kind, form, preview
 
     def add_tx(self, spec: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.add_tx(spec, dry_run=dry_run)
         self.ensure_book()
         kind, form, preview = self.build_tx(spec)  # 先校验，校验失败不产生任何写请求
         if dry_run:
-            return {"dry_run": True, "book_id": self._book_id, "transaction": preview, "request": {"endpoint": f"/tally/{kind}.rmi", "form": form}}
+            return {"dry_run": True, "book_id": self._book_id, "book_kind": "classic", "transaction": preview,
+                    "request": {"endpoint": f"/tally/{kind}.rmi", "form": form}}
         self.ensure_book(for_write=True)
         text, parsed = self.client.create_tally(kind, form)
         _raise_for_tally_result(parsed, text, form)
         new_ids = _created_ids(parsed, text)
         if not new_ids:
             raise ApiError("记账接口未返回成功标志", body=text[:500], request=form)
-        return {"created": True, "book_id": self._book_id, "id": new_ids.get("id") or new_ids.get("outId"), "ids": new_ids, "transaction": preview}
+        return {"created": True, "book_id": self._book_id, "book_kind": "classic", "id": new_ids.get("id") or new_ids.get("outId"),
+                "ids": new_ids, "transaction": preview}
 
-    def update_tx(self, tx_id: int, changes: dict[str, Any], on: date | None = None, days_back: int = 90,
+    def update_tx(self, tx_id: int | str, changes: dict[str, Any], on: date | None = None, days_back: int = 90,
                   dry_run: bool = False) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.update_tx(str(tx_id), changes, on, days_back, dry_run=dry_run)
+        if changes.get("to_amount") not in (None, ""):
+            raise InvalidArgument("--to-amount 只用于神象云账本的跨币种转账")
+        tx_id = _classic_id(tx_id)
         self.ensure_book(for_write=not dry_run)
         raw = self.find_raw(tx_id, on, days_back)
         before = models.normalize_tally(raw, self.store_names())
@@ -319,7 +408,11 @@ class App:
             raise ApiError("修改接口未返回成功标志", body=text[:500], request=form)
         return {"updated": True, "id": tx_id, "before": before, "changes": changed}
 
-    def delete_tx(self, ids: list[int]) -> dict[str, Any]:
+    def delete_tx(self, ids: list[int | str]) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.delete_tx([str(i) for i in ids])
+        ids = [_classic_id(i) for i in ids]
         self.ensure_book(for_write=True)
         resp = self.client.delete_tallies(ids)
         result = resp.get("result") if isinstance(resp, dict) else None
@@ -333,6 +426,83 @@ class App:
         if deleted != len(ids):
             out["warning"] = "实际删除条数与请求不一致，部分 ID 可能不存在或不属于当前账本"
         return out
+
+
+    # ================= 报表 / 导出 =================
+
+    def report_monthly(self, begin_year: int, end_year: int) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.report_monthly(begin_year, end_year)
+        self.ensure_book()
+        rows = models.normalize_year_sum(self.client.year_sum(begin_year, end_year))
+        rows = [r for r in rows if begin_year <= int(r["month"][:4]) <= end_year]
+        return {"from_year": begin_year, "to_year": end_year, "book_id": self._book_id, "months": rows,
+                "totals": {"income": round(sum(r["income"] for r in rows), 2), "payout": round(sum(r["payout"] for r in rows), 2)}}
+
+    def report_category(self, begin: date, end: date, ctype: str = "all", extra: dict[str, str] | None = None) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.report_category(begin, end, ctype)
+        self.ensure_book()
+        raw = self.client.report("daily", beginDate=begin.strftime("%Y.%m.%d"), endDate=end.strftime("%Y.%m.%d"), **(extra or {}))
+        data: dict[str, Any] = {"range": {"from": begin.isoformat(), "to": end.isoformat()}, "book_id": self._book_id,
+                                **models.normalize_category_report(raw)}
+        if ctype != "all":
+            drop = "income" if ctype == "payout" else "payout"
+            data.pop(drop)
+            data.pop(f"{drop}_total")
+        return data
+
+    def report_assets(self) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.report_assets()
+        self.ensure_book()
+        return {"book_id": self._book_id, **models.normalize_asset_report(self.client.report("asset"))}
+
+    def report_account(self, account: str, begin: date, end: date) -> dict[str, Any]:
+        cb = self.cloud_book()
+        if cb:
+            return cb.report_account(account, begin, end)
+        acc = self.lookup("account", account)
+        rows: list[dict[str, Any]] = []
+        page, pages = 1, 1
+        while page <= pages and page <= 100:
+            raw = self.client.report("compare", cardId=acc["id"], beginDate=begin.strftime("%Y.%m.%d"),
+                                     endDate=end.strftime("%Y.%m.%d"), page=page)
+            r = models.lower_keys(raw) if isinstance(raw, dict) else {}
+            pages = int(r.get("pagecount") or 1)
+            rows += [models.normalize_compare_row(x) for x in r.get("list") or []]
+            page += 1
+        return {"account": {"id": acc["id"], "name": acc["name"]}, "range": {"from": begin.isoformat(), "to": end.isoformat()},
+                "days": rows, "totals": {"inflow": round(sum(r["inflow"] for r in rows), 2),
+                                         "outflow": round(sum(r["outflow"] for r in rows), 2)}}
+
+    def export(self, begin: date | None, end: date | None, ctype: str | None = None) -> tuple[bytes, str, str]:
+        """返回 (文件内容, 建议扩展名, 范围描述)。"""
+        cb = self.cloud_book()
+        if cb:
+            if ctype:
+                raise InvalidArgument("神象云账本导出暂不支持按类型筛选")
+            begin = begin or date(2000, 1, 1)
+            end = end or models.now_cn().date()
+            content, _ = cb.export(begin, end)
+            return content, "xlsx", f"{begin:%Y%m%d}-{end:%Y%m%d}"
+        self.ensure_book()
+        if begin and end:
+            filters = {"mids": models.TYPE_CODES[ctype]} if ctype else None
+            content, _ = self.client.export_range_xls(begin, end, filters)
+            return content, "xls", f"{begin:%Y%m%d}-{end:%Y%m%d}"
+        content, _ = self.client.export_xls()
+        return content, "xls", "all"
+
+
+def _classic_id(v: int | str) -> int:
+    try:
+        return int(str(v).lstrip("#"))
+    except ValueError:
+        raise InvalidArgument(f"流水 ID 应为数字: {v}") from None
 
 
 def _match_keyword(tx: dict[str, Any], kw: str) -> bool:
