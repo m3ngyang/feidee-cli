@@ -209,6 +209,9 @@ def install(
             raise InvalidArgument(f"{path} 已存在且不是目录，未做任何修改")
         if st["state"] != "symlink" and (blocker := _blocking_ancestor(path)):
             raise InvalidArgument(f"{blocker} 不是目录，无法在其下安装，未做任何修改")
+        skill_file = path / "SKILL.md"
+        if st["state"] != "symlink" and skill_file.exists() and not skill_file.is_file():
+            raise InvalidArgument(f"{skill_file} 已存在且不是普通文件，未做任何修改")
         plans.append((key, path, st))
 
     results: list[dict[str, Any]] = []
@@ -275,8 +278,8 @@ def uninstall(
     force: bool = False,
     store: Store | None = None,
 ) -> list[dict[str, Any]]:
-    """卸载。只删除 feidee 装的原样内容（或与当前版本完全相同的副本）。
-    skill 目录本身是符号链接、被修改过、不是 feidee 装的、经由符号链接且不是 feidee 装的，默认保留，
+    """卸载。只删除 feidee 装的、未被改动的副本（以安装记录为准）。
+    skill 目录本身是符号链接、被修改过的、不是 feidee 装的（即使内容与当前版本相同）默认保留，
     --force 才删除（链接只删除链接本身）；目录里还有其他文件、或目录里没有 SKILL.md 时整体保留。"""
     store = store or Store()
     text = skill_text()
@@ -318,8 +321,9 @@ def uninstall(
                     records.pop(str(path), None)
                     results.append({**entry, "status": "not_installed"})
                     continue
-                if state == "up_to_date" and via and not record:
-                    state = "unmanaged"  # 经由链接、与当前版本相同但不是 feidee 装的（如源码仓库里的原稿）：同样保护
+                if state == "up_to_date" and not record:
+                    # 内容与当前版本相同，但不是 feidee 装的（如 npx skills 装的、源码仓库里的原稿）：同样保留
+                    state = "unmanaged"
                 if not force and state in ("modified", "unmanaged"):
                     results.append(_skip("uninstall", entry, state, via))
                     continue

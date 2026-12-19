@@ -76,27 +76,29 @@ def cli(ctx: click.Context, book: str | None, fmt: str, verbose: bool) -> None:
 
 
 def _refresh_skill() -> None:
-    """CLI 升级后第一次运行：自动更新 feidee 装的、未被改动的 Agent Skill（每个版本只检查一次）。"""
+    """CLI 升级后第一次运行：自动更新 feidee 装的、未被改动的 Agent Skill（每个版本只检查一次）。
+
+    刷新本身和事件输出都不能影响接下来的正常命令，所以整体包在 try/except 里。
+    """
     try:
         result = skill_mod.auto_refresh()
-    except Exception as e:  # 自动更新失败不能影响正常命令
+        if result["updated"]:
+            output.event("skill_updated", version=__version__, paths=result["updated"])
+        if result["modified"]:
+            output.event(
+                "warning",
+                message="这些位置的 feidee skill 被本地修改过，未自动更新到新版本；"
+                "`feidee skill status` 查看，`feidee skill install --force` 覆盖",
+                paths=result["modified"],
+            )
+        if result.get("failed"):
+            output.event(
+                "warning",
+                message="这些位置的 feidee skill 自动更新失败（读写出错）；检查权限后运行 `feidee skill install` 重试",
+                paths=result["failed"],
+            )
+    except Exception as e:  # 自动更新或输出失败都不能影响正常命令
         logging.getLogger("feidee").debug("skill auto refresh failed: %s", e)
-        return
-    if result["updated"]:
-        output.event("skill_updated", version=__version__, paths=result["updated"])
-    if result["modified"]:
-        output.event(
-            "warning",
-            message="这些位置的 feidee skill 被本地修改过，未自动更新到新版本；"
-            "`feidee skill status` 查看，`feidee skill install --force` 覆盖",
-            paths=result["modified"],
-        )
-    if result.get("failed"):
-        output.event(
-            "warning",
-            message="这些位置的 feidee skill 自动更新失败（读写出错）；检查权限后运行 `feidee skill install` 重试",
-            paths=result["failed"],
-        )
 
 
 # ======================= auth =======================
@@ -757,8 +759,8 @@ def skill_install(agent: str, project: bool, directory: Path | None, force: bool
 @_skill_target_options
 @click.option("--force", is_flag=True, help="也删除符号链接（只删链接本身）、被修改过的、不是 feidee 装的内容")
 def skill_uninstall(agent: str, project: bool, directory: Path | None, force: bool) -> None:
-    """卸载 skill。只删除 feidee 装的内容：符号链接、被修改过的、不是 feidee 装的默认保留，--force 才删除
-    （符号链接只删除链接本身）；目录里有其他文件时保留不动。"""
+    """卸载 skill。只删除 feidee 装的、未被改动的副本：符号链接、被修改过的、不是 feidee 装的（即使内容相同）
+    默认保留，--force 才删除（符号链接只删除链接本身）；目录里有其他文件时保留不动。"""
     output.emit_json({"skill": skill_mod.NAME, "results": skill_mod.uninstall(agent, project, directory, force)})
 
 

@@ -449,3 +449,38 @@ def test_uninstall_leaves_empty_dirs_without_skill_file(capsys, fake_home):
     empty.mkdir(parents=True)
     code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
     assert statuses(data) == {"claude": "not_installed"} and empty.is_dir()
+
+
+# ---------------- review: identical unmanaged copies, non-file SKILL.md, event output ----------------
+
+
+def test_uninstall_keeps_identical_copy_not_installed_by_feidee(capsys, fake_home):
+    # 例如 npx skills 装的、内容恰好与当前版本相同的副本
+    other = fake_home / ".agents/skills/feidee/SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text(skill_text(), encoding="utf-8")
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "agents")
+    assert statuses(data) == {"agents": "skipped_unmanaged"} and other.exists()
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "agents", "--force")
+    assert statuses(data) == {"agents": "removed"} and not other.exists()
+
+
+def test_skill_file_that_is_a_directory_fails_before_any_write(capsys, fake_home):
+    (fake_home / ".agents/skills/feidee/SKILL.md").mkdir(parents=True)
+    code, out, err = run(capsys, "skill", "install")
+    assert code == 2 and "不是普通文件" in err
+    assert not (fake_home / ".claude").exists()
+
+
+def test_event_output_failure_does_not_break_commands(capsys, monkeypatch, fake_home):
+    import feidee_cli.output as output_mod
+
+    run_json(capsys, "skill", "install")
+    upgrade(monkeypatch)
+
+    def broken_event(*_a, **_k):
+        raise OSError("stderr closed")
+
+    monkeypatch.setattr(output_mod, "event", broken_event)
+    code, out, err = run(capsys, "tx", "add", "payout", "0", "-c", "x", "-a", "y")
+    assert code == 2 and "INVALID_ARGUMENT" in err  # 命令照常给出自己的结果
