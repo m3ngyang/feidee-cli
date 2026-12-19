@@ -698,6 +698,7 @@ def test_a_decision_must_have_exactly_one_operation(tmp_path):
         lambda p: p["rows"][0]["bill"].pop("date"),
         lambda p: p["rows"][0]["bill"].update({"amount": "35"}),
         lambda p: p["rows"][0].pop("match"),
+        lambda p: p["rows"].append(dict(p["rows"][1])),  # 手工复制出的重复行
     ],
 )
 def test_malformed_plans_are_rejected(tmp_path, breakage):
@@ -720,3 +721,23 @@ def test_retry_finds_an_add_whose_date_was_moved_outside_the_plan_range(tmp_path
     app.fail_after_submit = False
     out = rec.apply_plan(app, rec.load_plan(path), path, accept=set())
     assert out["counts"] == {"already_present": 1} and len(app.submitted) == 1
+
+
+def test_first_attempt_does_not_claim_old_transactions_outside_the_plan_range(tmp_path):
+    # decision 把补记日期改到计划范围之外，那天早就有一笔完全相同的流水：不能当成上次的补记
+    old = tx("old", "2026-10-01", 50.0, memo="地铁", hhmm="09:00")
+    old["category"] = {"id": "c-traffic", "name": "交通"}
+    app = FakeApp([old])
+    plan = plan_of(app, [{"date": "2026-12-05", "amount": 50, "category": "交通", "description": "地铁"}])
+    plan["rows"][0]["decision"] = {"add": {"time": "2026-10-01 09:00"}}
+    out = apply(app, plan, tmp_path / "plan.json")
+    assert out["counts"] == {"added": 1} and len(app.submitted) == 1
+
+
+def test_update_requires_explicit_fields(tmp_path):
+    app = FakeApp([tx("amt", "2026-12-10", 140.0)])
+    plan = plan_of(app, [{"date": "2026-12-10", "amount": 145.32}])
+    plan["rows"][0]["decision"] = {"update": "amt"}
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, plan, tmp_path / "plan.json")
+    assert "fields" in e.value.details["errors"][0]["message"] and not app.updated

@@ -664,6 +664,8 @@ def load_plan(path: str | Path) -> dict[str, Any]:
         date.fromisoformat(rng["from"]), date.fromisoformat(rng["to"])
     except (TypeError, KeyError, ValueError):
         raise InvalidArgument(f"计划文件 {p} 的日期范围无效", hint=regen) from None
+    seen_keys: set[str] = set()
+    seen_rows: set[int] = set()
     for i, entry in enumerate(plan["rows"], start=1):
         bill = entry.get("bill") if isinstance(entry, dict) else None
         try:
@@ -686,6 +688,11 @@ def load_plan(path: str | Path) -> dict[str, Any]:
         )
         if not ok:
             raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)
+        if entry["key"] in seen_keys or bill["row"] in seen_rows:
+            # 重复的行会各自提交一次补记，也会绕过「一笔流水只对应一行」的检查
+            raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录与其他行重复", hint=regen)
+        seen_keys.add(entry["key"])
+        seen_rows.add(bill["row"])
     return plan
 
 
@@ -784,9 +791,11 @@ def resolve_action(entry: dict[str, Any], accept: set[str]) -> dict[str, Any] | 
             raise InvalidArgument(f"{where}的流水 {tx_id} 不在候选里", hint="只能选择计划中列出的候选流水")
         if op == "match":
             return {"action": "match", "tx_id": tx_id, "append_memo": bool(d.get("append_memo"))}
-        fields = d.get("fields") or ["amount", "time"]
+        fields = d.get("fields")
         if not isinstance(fields, list) or not fields or set(fields) - set(UPDATE_FIELDS):
-            raise InvalidArgument(f"{where}的 update fields 无效", hint="可选 amount / time / memo")
+            raise InvalidArgument(
+                f"{where}的 update 需要明确的 fields", hint='从 amount / time / memo 中选，例如 ["amount"]'
+            )
         return {"action": "update", "tx_id": tx_id, "fields": fields}
     raise InvalidArgument(f"{where}的 decision 无效: {d!r}", hint="可选 accept / skip / {add|match|update: ...}")
 
@@ -927,7 +936,7 @@ def apply_plan(
         fresh: list[dict[str, Any]] = []
         trace: dict[str, Any] = {}
         if action["action"] == "add":
-            fresh, trace = _fresh_for(entry, add_targets[entry["key"]], snapshot, known, scanned)
+            fresh, trace = _fresh_for(entry, add_targets[entry["key"]], snapshot, known, scanned, plan["range"])
         entry["result"] = {"status": "pending", "action": action["action"], "at": _now(), **trace}
         save_plan(path, plan)
         try:
@@ -980,11 +989,13 @@ def _fresh_for(
     snapshot: list[dict[str, Any]],
     known: set[str],
     scanned: set[str],
+    plan_range: dict[str, str],
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """这一行补记可以认领的「新出现」流水，以及要记在结果里、供下次重试使用的基准。
 
     - 上次尝试过（结果里有 seen）：上次提交前这些账户里已有的流水都不算新的；
-    - 首次尝试、写入的账户都在计划扫描过的范围内：生成计划时没有的流水算新的；
+    - 首次尝试、写入的账户都在计划扫描过的范围内：计划日期范围内、生成计划时没有的流水算新的
+      （范围之外的流水计划没有记录，无从判断）；
     - 首次尝试、写入计划没扫描过的账户（例如 decision 改了账户）：无从判断哪些是新的，不认领。
     """
     prev = entry.get("result") or {}
@@ -994,7 +1005,12 @@ def _fresh_for(
         fresh = [t for t in in_targets if str(t["id"]) not in baseline]
         trace = {"seen": prev["seen"], "seen_accounts": prev["seen_accounts"]}
     else:
-        fresh = [t for t in in_targets if str(t["id"]) not in known] if targets <= scanned else []
+        lo, hi = plan_range["from"], plan_range["to"]
+        fresh = (
+            [t for t in in_targets if str(t["id"]) not in known and lo <= str(t.get("time"))[:10] <= hi]
+            if targets <= scanned
+            else []
+        )
         trace = {"seen": sorted(str(t["id"]) for t in in_targets), "seen_accounts": sorted(targets)}
     return fresh, trace
 
