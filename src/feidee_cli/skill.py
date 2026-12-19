@@ -441,11 +441,12 @@ def auto_refresh(store: Store | None = None) -> dict[str, list[str]]:
                 except UnicodeDecodeError:
                     modified.append(str(path))
                     continue
+                if _is_older(version, record.get("version")):
+                    # 由更新版本的 CLI 装的（例如同时装了开发版和发布版）：自动更新只升级、不降级，
+                    # 内容恰好相同时也不把记录改成旧版本号
+                    continue
                 if content == text:
                     _remember(records, path, text)
-                elif _is_older(version, record.get("version")):
-                    # 由更新版本的 CLI 装的（例如同时装了开发版和发布版）：自动更新只升级、不降级
-                    continue
                 elif record.get("sha256") == _sha(content):
                     _write_atomic(f, text)
                     _remember(records, path, text)

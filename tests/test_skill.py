@@ -618,3 +618,15 @@ def test_version_comparison_ignores_suffixes():
     assert _is_older("0.2.0", "0.3.0.dev1") and _is_older("0.9.0", "0.10.0")
     assert not _is_older("0.3.0", "0.3.0.dev1") and not _is_older("0.3.0", "weird")
     assert not _is_older("0.3", "0.3.0") and _is_older("0.3", "0.3.1")
+
+
+def test_older_cli_with_identical_text_keeps_the_newer_version_record(capsys, monkeypatch, fake_home):
+    from feidee_cli.store import Store
+
+    with pytest.MonkeyPatch.context() as mp:
+        upgrade(mp, text="# same skill\n", version="9.0.0")
+        run_json(capsys, "skill", "install", "--agent", "claude")
+    upgrade(monkeypatch, text="# same skill\n", version="1.0.0")  # 旧版 CLI 恰好自带相同的说明
+    any_command(capsys)
+    rec = Store().load_skill_installs()["installs"][str(fake_home / ".claude/skills/feidee-cli")]
+    assert rec["version"] == "9.0.0"

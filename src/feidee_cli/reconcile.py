@@ -697,18 +697,25 @@ def load_plan(path: str | Path) -> dict[str, Any]:
             )
         except (TypeError, KeyError, ValueError):
             valid_bill = False
+        if not isinstance(entry, dict):
+            raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)
+        match, result = entry.get("match"), entry.get("result")
+        cands = entry.get("candidates") or []
         ok = (
             valid_bill
             and isinstance(entry.get("key"), str)
             and isinstance(entry.get("account"), dict)
             and entry["account"].get("id") is not None
             and entry.get("status") in ("matched", "to_add", "mismatch", "ambiguous")
-            and (entry["status"] != "matched" or isinstance(entry.get("match"), dict) and "id" in entry["match"])
+            and (match is None or isinstance(match, dict))
+            and (entry["status"] != "matched" or (isinstance(match, dict) and "id" in match))
+            and (result is None or isinstance(result, dict))
+            and bill.get("type") in (None, "payout", "income", "transfer")
             and _valid_suggestion(entry.get("suggested"))
             and _memo_targets_own_match(entry)
-            and isinstance(entry.get("candidates") or [], list)
-            and all(isinstance(c, dict) and c.get("id") is not None for c in entry.get("candidates") or [])
-            and all(_valid_time(c.get("time")) for c in [*(entry.get("candidates") or []), entry.get("match") or {}])
+            and isinstance(cands, list)
+            and all(isinstance(c, dict) and c.get("id") is not None for c in cands)
+            and all(_valid_time(c.get("time")) for c in [*cands, match or {}])
         )
         if not ok:
             raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)

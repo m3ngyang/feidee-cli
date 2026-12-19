@@ -707,6 +707,10 @@ def test_a_decision_must_have_exactly_one_operation(tmp_path):
         lambda p: p["rows"][3]["candidates"][0].update({"time": "yesterday"}),
         lambda p: p.update({"known_tx_ids": "a,b"}),
         lambda p: p.pop("scanned_accounts"),
+        lambda p: p["rows"][1].update({"match": "abc"}),
+        lambda p: p["rows"][1].update({"result": "done"}),
+        lambda p: p["rows"][1]["bill"].update({"type": ["payout"]}),
+        lambda p: p["rows"][0].update({"key": 1}),  # 其余字段完好时，单个错误也要被发现
     ],
 )
 def test_malformed_plans_are_rejected(tmp_path, breakage):
