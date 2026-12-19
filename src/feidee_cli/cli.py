@@ -160,16 +160,36 @@ def _write_qr(content: str, path: Path) -> Path:
     return path
 
 
-def _print_ascii_qr(content: str) -> None:
-    import io
+def render_terminal_qr(content: str, color: bool) -> str:
+    """用半块字符画二维码：每个字符表示上下两个模块，比较紧凑。亮模块画实心，暗模块留空。
 
+    color=True：每行用 ANSI 颜色固定为白色前景、黑色背景，与终端主题无关，
+    深色、浅色背景下都是正确的黑白极性，手机可以直接扫。
+    color=False：纯字符，没有颜色控制，适合深色背景（浅色背景下会黑白颠倒）。
+    只依赖 qrcode 的 get_matrix()，兼容 qrcode>=7.4。
+    """
     import qrcode
 
     qr = qrcode.QRCode(border=2)
     qr.add_data(content)
-    buf = io.StringIO()
-    qr.print_ascii(out=buf, invert=True)
-    sys.stderr.write(buf.getvalue())
+    qr.make(fit=True)
+    m = [list(row) for row in qr.get_matrix()]  # True = 暗模块，含四周静区
+    if len(m) % 2:
+        m.append([False] * len(m[0]))  # 补一行亮模块凑成偶数行
+    glyph = {(False, False): "\u2588", (True, False): "\u2584", (False, True): "\u2580", (True, True): " "}
+    start, end = ("\x1b[38;5;255m\x1b[48;5;232m", "\x1b[0m") if color else ("", "")
+    lines = [
+        start + "".join(glyph[(top, bottom)] for top, bottom in zip(m[y], m[y + 1])) + end for y in range(0, len(m), 2)
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _print_ascii_qr(content: str) -> None:
+    import os
+
+    # 交互式终端默认用固定颜色；遵循 NO_COLOR 约定（https://no-color.org）
+    color = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
+    sys.stderr.write(render_terminal_qr(content, color))
     sys.stderr.flush()
 
 

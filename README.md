@@ -44,11 +44,15 @@ ln -s "$PWD/.venv/bin/feidee" ~/.local/bin/feidee   # 或其他在 PATH 里的�
 ## 登录
 
 ```bash
-feidee auth login --open     # 弹出二维码，用随手记 App 扫码并确认
+feidee auth login            # 在终端里直接显示二维码，用随手记 App 扫码并确认
+feidee auth login --open     # 另外用系统看图程序弹出二维码图片
 feidee auth status           # 检查登录状态
 ```
 
-- 二维码 60 秒过期，CLI 会自动换新码（`--open` 时会重新弹出）。
+- 在交互式终端里运行时，二维码直接以字符画显示，颜色固定为白底黑码，深色、浅色主题都能扫；
+  设置 `NO_COLOR` 时改为不带颜色的纯字符（适合深色背景）。Agent 等非交互环境默认不打印字符二维码，
+  可用 `--ascii` 强制打印，或用 `--open` 弹出图片；二维码图片的路径也会出现在 `qr` 事件里。
+- 二维码 60 秒过期，CLI 会自动换新码（字符二维码会重新打印，`--open` 时会重新弹出）。
 - 进度以 JSON 行写到 stderr（`{"event":"qr","file":...}` → `scanned` → `confirmed`），方便 Agent 转告用户。
 - 会话保存在 `~/.config/feidee-cli/session.json`（权限 600），可用 `FEIDEE_HOME` 改位置。网页会话过期后会自动
   通过 SSO 续期；续不上时命令返回 `AUTH_REQUIRED`，重新扫码即可。
