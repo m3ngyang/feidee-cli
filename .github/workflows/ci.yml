@@ -113,3 +113,7 @@ jobs:
           CONFIG__FALLBACK_MODELS: "[]"
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: ${{ vars.PR_AGENT_MAX_TOKENS }}
           CONFIG__MAX_MODEL_TOKENS: ${{ vars.PR_AGENT_MAX_TOKENS }}
+          # 不自动打「review effort / security」标签：模型返回的字段格式不稳定时，设标签会报 ERROR 让检查失败，
+          # 而 review 内容本身已正常发出
+          PR_REVIEWER__ENABLE_REVIEW_LABELS_EFFORT: "false"
+          PR_REVIEWER__ENABLE_REVIEW_LABELS_SECURITY: "false"
