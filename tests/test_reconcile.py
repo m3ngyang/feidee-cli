@@ -580,3 +580,11 @@ def test_a_skipped_matched_row_keeps_its_transaction(tmp_path):
     plan["rows"][0]["decision"] = {"add": {"category": "餐饮"}}
     out = rec.apply_plan(app, plan, tmp_path / "plan.json", accept=set())
     assert out["counts"] == {"added": 1, "matched": 1}
+
+
+def test_currency_codes_compare_case_insensitively():
+    lower = {**USD_CARD, "currency": "usd"}
+    app = FakeApp([tx("u", "2026-12-05", 20.0, account=lower)])
+    app.accounts = [CARD, DEBIT, lower]
+    plan = plan_of(app, [{"date": "2026-12-05", "amount": 20, "currency": "USD"}], account="美元卡")
+    assert statuses(plan) == ["matched"]

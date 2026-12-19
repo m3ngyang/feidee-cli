@@ -273,6 +273,11 @@ def _offset(row: dict[str, Any], tx: dict[str, Any]) -> int | None:
     return min(days, key=abs)
 
 
+def _cur(code: Any) -> str | None:
+    """币种代码统一大写比较（账单里已统一；账户、流水的币种也按大写对待）。"""
+    return str(code).strip().upper() or None if code else None
+
+
 def _same_money(a: float, b: float) -> bool:
     return abs(a - b) < 0.005
 
@@ -337,7 +342,9 @@ def build_plan(
     if not 0 <= tolerance < 1:
         raise InvalidArgument("--tolerance 应在 0 到 100 之间（百分比）")
     rows = normalize_rows(raw_rows, default_account)
-    book_id = app.ensure_book(for_write=True)  # 锁定账本：计划只能用在生成它的账本上
+    # 锁定账本，计划只能用在生成它的账本上。for_write=True 不写任何账本数据：未指定经典账本时，
+    # 它读取服务端当前账本并切换到同一个账本；只读模式会用本地缓存的账本 ID（可能过期或缺失）。
+    book_id = app.ensure_book(for_write=True)
     ledger = Ledger(app)
 
     # 账户：解析失败（不存在、重名）与账单格式错误一样，整体报错
@@ -366,7 +373,7 @@ def build_plan(
     for row in rows:
         acc = accounts[row_key(row)]
         acc_id = str(acc["id"])
-        cur = row["currency"] or acc.get("currency")
+        cur = row["currency"] or _cur(acc.get("currency"))
         found = []
         for tx in txs:
             side = _side(row, tx, acc_id)
@@ -374,7 +381,7 @@ def build_plan(
             if side is None or off is None or abs(off) > window:
                 continue
             amount, tx_cur = side
-            if _same_money(amount, abs(row["amount"])) and (not cur or not tx_cur or cur == tx_cur):
+            if _same_money(amount, abs(row["amount"])) and (not cur or not tx_cur or cur == _cur(tx_cur)):
                 found.append(str(tx["id"]))
         found.sort(key=lambda i: (abs(_offset(row, by_id[i]) or 0), by_id[i].get("time") or ""))
         exact[row_key(row)] = found
@@ -417,7 +424,7 @@ def build_plan(
         key = row_key(row)
         acc = accounts[key]
         acc_id = str(acc["id"])
-        acc_cur = acc.get("currency")
+        acc_cur = _cur(acc.get("currency"))
         cur = row["currency"] or acc_cur
         entry: dict[str, Any] = {
             "key": key,
@@ -534,7 +541,7 @@ def _near_candidates(
         if side is None or off is None:
             continue
         amount, tx_cur = side
-        same_cur = not cur or not tx_cur or cur == tx_cur
+        same_cur = not cur or not tx_cur or cur == _cur(tx_cur)
         diffs: dict[str, Any] = {}
         if abs(off) <= window and same_cur and not _same_money(amount, target):
             orig = row.get("original_amount")
