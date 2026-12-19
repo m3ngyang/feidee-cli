@@ -322,12 +322,14 @@ def test_terminal_qr_polarity_matches_qr_matrix(color):
     qr = qrcode.QRCode(border=2)
     qr.add_data(content)
     qr.make(fit=True)
-    n, b = qr.modules_count, 2
+    matrix = [[bool(m) for m in row] for row in qr.get_matrix()]  # 公开 API，含四周静区，True=暗
     grid = _decode_terminal_qr(text)
-    # 数据区每个模块的黑白都要与二维码矩阵一致（暗=暗），扫码器才能识别
-    assert all(grid[r + b][c + b] == bool(qr.modules[r][c]) for r in range(n) for c in range(n))
-    # 静区（四周边框）必须是亮的
-    assert not any(grid[b - 1][c] for c in range(n + 2 * b))
+    # 整个画面（含静区）每个模块的黑白都要与二维码一致（暗=暗），扫码器才能识别
+    assert grid[: len(matrix)] == matrix
+    # 行数为奇数时渲染会补一行，补的这行必须是亮的（相当于加宽静区）
+    assert all(not any(row) for row in grid[len(matrix) :])
+    # 静区必须是亮的
+    assert not any(matrix[0]) and not any(row[0] for row in matrix)
 
 
 def test_terminal_qr_color_mode_pins_colors():
