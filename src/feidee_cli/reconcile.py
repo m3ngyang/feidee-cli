@@ -606,9 +606,30 @@ def _transfer_sides(d: str, account_id: str, counter: str | None) -> dict[str, s
     return {"to_account": account_id, **({"account": counter} if counter else {})}
 
 
+def _incoming_cross_currency(app: Any, spec: dict[str, Any], acc: dict[str, Any]) -> tuple[str, str] | None:
+    """补记的是转入账单账户、且两侧币种不同的转账时，返回 (转出币种, 转入币种)。
+
+    这时账单上的金额是转入金额（to_amount），转出账户的金额（amount）账单里没有，需要另外给出。
+    """
+    if models.norm_type(str(spec.get("type") or "")) != "transfer" or not spec.get("account"):
+        return None
+    if str(spec.get("to_account")) != str(acc["id"]):
+        return None
+    try:
+        src = app.lookup("account", str(spec["account"]))
+    except FeideeError:
+        return None  # 账户解析的问题由 build_tx 报告
+    a, b = _cur(src.get("currency")), _cur(acc.get("currency"))
+    return (a, b) if a and b and a != b else None
+
+
 def _suggest_add(app: Any, row: dict[str, Any], acc: dict[str, Any]) -> dict[str, Any]:
     spec, missing = base_add_spec(row, acc)
     sug: dict[str, Any] = {"action": "add", "transaction": spec}
+    if not missing and (cross := _incoming_cross_currency(app, spec, acc)):
+        spec["to_amount"] = spec.pop("amount")
+        missing = ["amount"]
+        sug["note"] = f"跨币种转入：账单金额是转入金额（{cross[1]}），还需要转出账户的金额 amount（{cross[0]}）"
     if missing:
         sug["missing"] = missing
         return sug
@@ -635,8 +656,26 @@ def load_plan(path: str | Path) -> dict[str, Any]:
         raise InvalidArgument(f"{p} 不是 `feidee-cli reconcile plan` 生成的计划")
     if plan.get("version") != PLAN_VERSION:
         raise InvalidArgument(f"计划版本 {plan.get('version')} 不受支持，请重新生成计划")
+    regen = "重新运行 `feidee-cli reconcile plan` 生成计划"
     if not isinstance(plan.get("book"), dict) or plan["book"].get("id") in (None, ""):
-        raise InvalidArgument(f"计划文件 {p} 缺少账本信息", hint="重新运行 `feidee-cli reconcile plan` 生成计划")
+        raise InvalidArgument(f"计划文件 {p} 缺少账本信息", hint=regen)
+    rng = plan.get("range")
+    try:
+        date.fromisoformat(rng["from"]), date.fromisoformat(rng["to"])
+    except (TypeError, KeyError, ValueError):
+        raise InvalidArgument(f"计划文件 {p} 的日期范围无效", hint=regen) from None
+    for i, entry in enumerate(plan["rows"], start=1):
+        ok = (
+            isinstance(entry, dict)
+            and isinstance(entry.get("key"), str)
+            and isinstance(entry.get("bill"), dict)
+            and isinstance(entry["bill"].get("row"), int)
+            and isinstance(entry.get("account"), dict)
+            and entry["account"].get("id") is not None
+            and entry.get("status") in ("matched", "to_add", "mismatch", "ambiguous")
+        )
+        if not ok:
+            raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)
     return plan
 
 
@@ -700,6 +739,12 @@ def resolve_action(entry: dict[str, Any], accept: set[str]) -> dict[str, Any] | 
         return dict(sug)
     if not isinstance(d, dict):
         raise InvalidArgument(f"{where}的 decision 无效: {d!r}", hint="可选 accept / skip / {add|match|update: ...}")
+    ops = {"add", "match", "update"} & set(d)
+    if len(ops) != 1:
+        raise InvalidArgument(
+            f"{where}的 decision 必须且只能包含一个操作（add / match / update）",
+            hint='例如 {"add": {...}}、{"match": "流水ID"} 或 {"update": "流水ID", "fields": [...]}',
+        )
     if "add" in d:
         overrides = d["add"] or {}
         if not isinstance(overrides, dict) or set(overrides) - ADD_OVERRIDES:
@@ -717,7 +762,11 @@ def resolve_action(entry: dict[str, Any], accept: set[str]) -> dict[str, Any] | 
             d = direction({**entry["bill"], "type": "transfer"})
             sides = _transfer_sides(d, str(entry["account"]["id"]), str(counter))
             spec.update({k: v for k, v in sides.items() if k not in overrides})
-        return {"action": "add", "transaction": spec}
+        return {
+            "action": "add",
+            "transaction": spec,
+            "overrides": sorted(overrides) + (["counter_account"] if counter else []),
+        }
     if "match" in d or "update" in d:
         op = "match" if "match" in d else "update"
         tx_id = str(d[op])
@@ -797,8 +846,32 @@ def apply_plan(
     built: dict[str, tuple[str, Any, dict[str, Any]]] = {}
     for entry, action in actions:
         if action["action"] == "add":
+            spec = action["transaction"]
+            cross = _incoming_cross_currency(app, spec, entry["account"])
+            if cross and "amount" not in action.get("overrides", ()) and "to_amount" not in spec:
+                errors.append(
+                    {
+                        "row": entry["bill"]["row"],
+                        "code": "INVALID_ARGUMENT",
+                        "message": f"跨币种转入：账单金额是转入金额（{cross[1]}），需要给出转出账户的金额（{cross[0]}）",
+                        "hint": 'decision 里写 {"add": {"amount": 转出金额}}',
+                    }
+                )
+                continue
+            if cross:
+                spec.setdefault("to_amount", abs(entry["bill"]["amount"]))
+            if cross and "amount" not in spec:
+                errors.append(
+                    {
+                        "row": entry["bill"]["row"],
+                        "code": "INVALID_ARGUMENT",
+                        "message": f"跨币种转入还缺转出账户的金额（{cross[0]}）",
+                        "hint": 'decision 里写 {"add": {"amount": 转出金额}}',
+                    }
+                )
+                continue
             try:
-                built[entry["key"]] = app.build_tx(action["transaction"])
+                built[entry["key"]] = app.build_tx(spec)
             except (InvalidArgument, NotFound, Ambiguous) as e:
                 errors.append({"row": entry["bill"]["row"], **e.to_dict()})
     if errors:

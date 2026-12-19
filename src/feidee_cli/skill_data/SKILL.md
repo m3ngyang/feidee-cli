@@ -65,6 +65,7 @@ feidee-cli report account 招商银行 --month this  # 单账户每日对账
 3. 用户同意后：`feidee-cli reconcile apply plan.json --accept add --dry-run` 预览，再去掉 `--dry-run` 执行。
    `mismatch` / `ambiguous` 的行要问用户，再在计划文件里写该行的 `decision`
    （`"skip"`、`{"add": {...}}`、`{"match": "流水ID"}`、`{"update": "流水ID", "fields": ["amount"]}`）。
+   跨币种转入（如美元账户还人民币信用卡）时还要问用户转出了多少，写进 `{"add": {"amount": 转出金额}}`。
 4. `apply` 可以安全重跑：已成功的行会跳过，中途失败从失败的那一行继续。不要为了重试而重新 `tx add`。
 
 ## 神象云账本的差异

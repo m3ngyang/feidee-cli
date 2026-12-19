@@ -40,6 +40,7 @@ class FakeApp:
         self.submitted = []
         self.updated = []
         self.fail_after_submit = False
+        self.built_specs = []
         self._next = 900
 
     def ensure_book(self, for_write=False):
@@ -68,6 +69,7 @@ class FakeApp:
         return {"transactions": sorted(out, key=lambda t: t["time"])}
 
     def build_tx(self, spec):
+        self.built_specs.append(dict(spec))
         kind = models.norm_type(spec["type"])
         acc = self.lookup("account", spec["account"])
         preview = {
@@ -643,3 +645,62 @@ def test_date_differences_include_the_posting_date():
     plan = plan_of(app, [{"date": "2026-12-12", "post_date": "2026-12-14", "amount": 66.0}])
     diff = plan["rows"][0]["candidates"][0]["diffs"]["date"]
     assert diff == {"bill": "2026-12-12", "post_date": "2026-12-14", "ledger": "2026-12-21", "days": 7}
+
+
+def test_incoming_cross_currency_transfer_needs_the_outgoing_amount(tmp_path):
+    app = FakeApp()
+    bill = [{"date": "2026-12-20", "amount": -720, "type": "transfer", "counter_account": "美元卡"}]
+    plan = plan_of(app, bill)
+    sug = plan["rows"][0]["suggested"]
+    assert sug["missing"] == ["amount"] and sug["transaction"]["to_amount"] == 720
+    assert "amount" not in sug["transaction"] and "USD" in sug["note"]
+    out = apply(app, plan, tmp_path / "a.json", accept={"add"})
+    assert out["applied"] == 0 and not app.submitted  # 缺转出金额时 --accept 不会补记
+
+    plan = rec.load_plan(tmp_path / "a.json")
+    plan["rows"][0]["decision"] = {"add": {"amount": 100}}
+    out = rec.apply_plan(app, plan, tmp_path / "a.json", accept=set())
+    assert out["counts"] == {"added": 1}
+    spec = app.built_specs[-1]
+    assert spec["amount"] == 100 and spec["to_amount"] == 720 and spec["account"] == "美元卡"
+
+
+def test_counter_account_decision_into_another_currency_needs_an_amount(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-20", "amount": -720, "type": "transfer"}])
+    plan["rows"][0]["decision"] = {"add": {"counter_account": "美元卡"}}
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, plan, tmp_path / "p.json")
+    assert "跨币种转入" in e.value.details["errors"][0]["message"] and not app.submitted
+    plan = rec.load_plan(tmp_path / "p.json")
+    plan["rows"][0]["decision"] = {"add": {"counter_account": "美元卡", "amount": 100}}
+    rec.apply_plan(app, plan, tmp_path / "p.json", accept=set())
+    assert app.built_specs[-1]["to_amount"] == 720 and app.built_specs[-1]["amount"] == 100
+
+
+def test_a_decision_must_have_exactly_one_operation(tmp_path):
+    app = FakeApp(ACCEPTANCE_LEDGER)
+    plan = plan_of(app, ACCEPTANCE_BILL[3:])
+    plan["rows"][0]["decision"] = {"match": "b", "add": {"category": "餐饮"}}
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, plan, tmp_path / "p.json")
+    assert "只能包含一个操作" in e.value.details["errors"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [
+        lambda p: p.pop("range"),
+        lambda p: p["range"].update({"to": "soon"}),
+        lambda p: p["rows"][0].pop("key"),
+        lambda p: p["rows"][0]["bill"].pop("row"),
+        lambda p: p["rows"].append("junk"),
+    ],
+)
+def test_malformed_plans_are_rejected(tmp_path, breakage):
+    plan = plan_of(FakeApp(ACCEPTANCE_LEDGER), ACCEPTANCE_BILL)
+    breakage(plan)
+    path = tmp_path / "plan.json"
+    rec.save_plan(path, plan)
+    with pytest.raises(InvalidArgument):
+        rec.load_plan(path)
