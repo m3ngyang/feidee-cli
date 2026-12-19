@@ -93,12 +93,15 @@ def any_command(capsys):
 
 
 def test_upgrade_auto_refreshes_untouched_copies(capsys, monkeypatch, fake_home):
+    import feidee_cli
+
+    installed_version = feidee_cli.__version__  # 安装时的版本（不写死，版本号变化时测试仍然成立）
     run_json(capsys, "skill", "install")
     new_text = upgrade(monkeypatch)
     code, data = run_json(capsys, "skill", "status")
     assert {r["agent"]: (r["state"], r["installed_version"]) for r in data["results"]} == {
-        "claude": ("outdated", "0.1.0"),
-        "agents": ("outdated", "0.1.0"),
+        "claude": ("outdated", installed_version),
+        "agents": ("outdated", installed_version),
     }
     events = any_command(capsys)
     assert [e["event"] for e in events] == ["skill_updated"] and len(events[0]["paths"]) == 2
