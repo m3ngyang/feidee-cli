@@ -335,3 +335,16 @@ def test_terminal_qr_color_mode_pins_colors():
 
     text = render_terminal_qr("hello", color=True)
     assert "\x1b[48;5;232m" in text and "\x1b[38;5;255m" in text  # 固定黑底、白前景
+
+
+def test_version_is_single_sourced():
+    import re
+    from pathlib import Path
+
+    import feidee_cli
+
+    pyproject = (Path(__file__).parent.parent / "pyproject.toml").read_text()
+    project = pyproject.split("[project]", 1)[1].split("\n[", 1)[0]  # 只看 [project] 表
+    assert 'dynamic = ["version"]' in project and not re.search(r"^version\s*=", project, re.M)
+    assert 'version = { attr = "feidee_cli.__version__" }' in pyproject
+    assert re.fullmatch(r"\d+\.\d+\.\d+([ab]|rc)?\d*", feidee_cli.__version__)

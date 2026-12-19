@@ -31,15 +31,20 @@
 
 ## 安装
 
-需要 Python ≥ 3.10。
+需要 Python ≥ 3.10。从 PyPI 安装（推荐用 pipx，独立环境、命令直接进 PATH）：
 
 ```bash
-git clone <this repo> feidee-cli && cd feidee-cli
-python3 -m venv .venv && .venv/bin/pip install -e '.[png]'
-ln -s "$PWD/.venv/bin/feidee" ~/.local/bin/feidee   # 或其他在 PATH 里的目录
+pipx install 'feidee-cli[png]'     # 或 pip install 'feidee-cli[png]'
 ```
 
-也可以用 `pipx install '.[png]'`。`[png]` 用于生成二维码 PNG（Pillow）；不装时二维码保存为 SVG。
+从源码安装：
+
+```bash
+git clone https://github.com/m3ngyang/feidee-cli.git && cd feidee-cli
+pipx install '.[png]'              # 或 python3 -m venv .venv && .venv/bin/pip install -e '.[png]'
+```
+
+`[png]` 用于生成二维码 PNG（Pillow）；不装时二维码图片保存为 SVG。
 
 ## 登录
 
@@ -157,7 +162,7 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 
 ## 给 Agent 用
 
-[`skills/feidee/SKILL.md`](skills/feidee/SKILL.md) 是写给 Agent 的使用说明（流程、常用命令、错误处理）。
+[`skills/feidee/SKILL.md`](https://github.com/m3ngyang/feidee-cli/blob/main/skills/feidee/SKILL.md) 是写给 Agent 的使用说明（流程、常用命令、错误处理）。
 在 Claude Code 中安装为个人 skill：
 
 ```bash
