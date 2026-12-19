@@ -122,6 +122,8 @@ class FakeApp:
             t["time"] = models.iso(models.parse_time(changes["time"]))
         if "memo" in changes:
             t["memo"] = changes["memo"]
+        if "to_amount" in changes:
+            t["to_amount"] = round(float(changes["to_amount"]), 2)
         self.updated.append((tx_id, dict(changes)))
         return {"updated": True, "id": tx_id}
 
@@ -493,3 +495,88 @@ def test_plan_write_errors_are_structured(capsys, cli_app, tmp_path):
     code, _, err = run(capsys, "reconcile", "plan", str(bill), "-a", "招行信用卡", "--save", str(target))
     error = json.loads(err)["error"]
     assert code == 1 and "写入计划文件" in error["message"] and error["details"]["path"] == str(target)
+
+
+def test_retry_lookup_covers_an_overridden_account(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-05", "amount": 50, "category": "交通", "description": "地铁"}])
+    plan["rows"][0]["decision"] = {"add": {"account": "工资卡"}}  # 实际记在另一个账户上
+    path = tmp_path / "plan.json"
+    app.fail_after_submit = True
+    with pytest.raises(NetworkError):
+        apply(app, plan, path)
+    app.fail_after_submit = False
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept=set())
+    assert out["counts"] == {"already_present": 1} and len(app.submitted) == 1
+
+
+def cross_currency_repayment():
+    t = tx("fx", "2026-12-20", 100.0, type_="transfer", account=USD_CARD, to_account=CARD)
+    t.update(to_amount=720.0, to_currency="CNY")
+    return t
+
+
+def test_update_changes_the_bill_side_of_a_cross_currency_transfer(tmp_path):
+    app = FakeApp([cross_currency_repayment()])
+    plan = plan_of(app, [{"date": "2026-12-20", "amount": -725}])  # 账单账户（招行）是转入方
+    assert statuses(plan) == ["mismatch"]
+    plan["rows"][0]["decision"] = {"update": "fx", "fields": ["amount"]}
+    apply(app, plan, tmp_path / "a.json")
+    assert app.updated[-1] == ("fx", {"to_amount": 725.0}) and app.txs[0]["amount"] == 100.0
+
+    app = FakeApp([cross_currency_repayment()])
+    plan = plan_of(app, [{"date": "2026-12-20", "amount": 105}], account="美元卡")  # 美元卡是转出方
+    plan["rows"][0]["decision"] = {"update": "fx", "fields": ["amount"]}
+    apply(app, plan, tmp_path / "b.json")
+    assert app.updated[-1] == ("fx", {"amount": 105.0, "to_amount": 720.0})  # 保留转入金额，不按汇率重算
+
+
+def test_counter_account_can_be_supplied_in_an_add_decision(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-21", "amount": -500, "type": "transfer"}])
+    sug = plan["rows"][0]["suggested"]
+    assert sug["missing"] == ["counter_account"] and sug["transaction"]["to_account"] == "acc-card"
+    plan["rows"][0]["decision"] = {"add": {"counter_account": "工资卡"}}
+    out = apply(app, plan, tmp_path / "plan.json")
+    assert out["counts"] == {"added": 1}
+    t = app.submitted[0]
+    assert t["type"] == "transfer" and t["account"]["id"] == "acc-debit" and t["to_account"]["id"] == "acc-card"
+
+    bad = plan_of(app, [{"date": "2026-12-22", "amount": 30}])
+    bad["rows"][0]["decision"] = {"add": {"category": "餐饮", "counter_account": "工资卡"}}
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, bad, tmp_path / "bad.json")
+    assert "只用于转账" in e.value.details["errors"][0]["message"]
+
+
+@pytest.mark.parametrize(
+    "text, amount",
+    [("100.00 AUD", 100.0), ("TWD 1,000", 1000.0), ("HK$88.5", 88.5), ("S$ 12", 12.0), ("(35.00)", -35.0)],
+)
+def test_amounts_tolerate_currency_codes_and_symbols(text, amount):
+    assert rec._bill_amount(text) == amount
+
+
+@pytest.mark.parametrize("text", ["12.00 CR", "12.00 DR", "abc", "--"])
+def test_unknown_amount_markers_are_rejected(text):
+    with pytest.raises(InvalidArgument):
+        rec._bill_amount(text)
+
+
+def test_a_skipped_matched_row_keeps_its_transaction(tmp_path):
+    app = FakeApp([tx("a", "2026-12-10", 140.0)])
+    bill = [{"date": "2026-12-10", "amount": 140}, {"date": "2026-12-11", "amount": 143}]
+    plan = plan_of(app, bill)
+    assert statuses(plan) == ["matched", "to_add"]
+    # 计划文件可以手动编辑：把第 1 行已匹配的流水也列为第 2 行的候选
+    plan["rows"][1].update(status="mismatch", candidates=[plan["rows"][0]["match"]], suggested=None)
+    plan["rows"][0]["decision"] = "skip"
+    plan["rows"][1]["decision"] = {"match": "a"}
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, plan, tmp_path / "plan.json")
+    assert "已对应到第 1 行" in e.value.details["errors"][0]["message"]
+    # 明确判定第 1 行是另一笔新消费时，流水可以交给第 2 行
+    plan = rec.load_plan(tmp_path / "plan.json")
+    plan["rows"][0]["decision"] = {"add": {"category": "餐饮"}}
+    out = rec.apply_plan(app, plan, tmp_path / "plan.json", accept=set())
+    assert out["counts"] == {"added": 1, "matched": 1}

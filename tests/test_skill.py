@@ -617,3 +617,4 @@ def test_version_comparison_ignores_suffixes():
 
     assert _is_older("0.2.0", "0.3.0.dev1") and _is_older("0.9.0", "0.10.0")
     assert not _is_older("0.3.0", "0.3.0.dev1") and not _is_older("0.3.0", "weird")
+    assert not _is_older("0.3", "0.3.0") and _is_older("0.3", "0.3.1")

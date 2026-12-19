@@ -87,7 +87,10 @@ def _version_key(version: Any) -> tuple[int, ...] | None:
 
 def _is_older(version: str, than: Any) -> bool:
     a, b = _version_key(version), _version_key(than)
-    return a is not None and b is not None and a < b
+    if a is None or b is None:
+        return False
+    n = max(len(a), len(b))  # 补零后比较：0.3 与 0.3.0 视为同一版本
+    return a + (0,) * (n - len(a)) < b + (0,) * (n - len(b))
 
 
 def _sha(text: str) -> str:

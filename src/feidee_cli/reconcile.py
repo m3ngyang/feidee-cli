@@ -61,6 +61,7 @@ FIELDS: dict[str, tuple[str, ...]] = {
 }
 _ALIASES = {alias.lower(): field for field, names in FIELDS.items() for alias in names}
 ADD_OVERRIDES = {
+    "counter_account",
     "type",
     "amount",
     "category",
@@ -118,7 +119,8 @@ def _bill_amount(v: Any) -> float:
     s = _clean(v)
     if s is None:
         raise InvalidArgument("缺少金额")
-    t = re.sub(r"[,\s¥￥$€£]|CNY|RMB|USD|HKD|SGD|EUR|JPY|GBP", "", s, flags=re.I)
+    # 去掉千分位、货币符号（含 HK$、S$ 等前缀）和独立的三字母币种代码；CR/DR 等其他标记保留，交给下面报错
+    t = re.sub(r"[A-Za-z]{0,3}[$¥￥€£₩₹฿]|(?<![A-Za-z])[A-Za-z]{3}(?![A-Za-z])|[,\s]", "", s)
     negative = t.startswith("-") or t.endswith("-") or (t.startswith("(") and t.endswith(")"))
     t = t.strip("-+()")
     try:
@@ -568,13 +570,10 @@ def base_add_spec(row: dict[str, Any], acc: dict[str, Any]) -> tuple[dict[str, A
     else:
         spec["type"] = ttype
     if ttype == "transfer":
-        counter = row.get("counter_account")
-        if not counter:
+        # 账单账户这一侧是已知的；对方账户缺失时只需在 decision 里补 counter_account
+        spec.update(_transfer_sides(d, str(acc["id"]), row.get("counter_account")))
+        if not row.get("counter_account"):
             missing.append("counter_account")
-        elif d == "debit":
-            spec.update(account=str(acc["id"]), to_account=counter)
-        else:
-            spec.update(account=counter, to_account=str(acc["id"]))
     else:
         spec["account"] = str(acc["id"])
         if ttype is not None and not row.get("category"):
@@ -585,6 +584,13 @@ def base_add_spec(row: dict[str, Any], acc: dict[str, Any]) -> tuple[dict[str, A
         if row.get(k):
             spec[k] = row[k]
     return spec, missing
+
+
+def _transfer_sides(d: str, account_id: str, counter: str | None) -> dict[str, str]:
+    """转账两侧：扣款（debit）时账单账户转出，存入（credit）时账单账户转入。"""
+    if d == "debit":
+        return {"account": account_id, **({"to_account": counter} if counter else {})}
+    return {"to_account": account_id, **({"account": counter} if counter else {})}
 
 
 def _suggest_add(app: Any, row: dict[str, Any], acc: dict[str, Any]) -> dict[str, Any]:
@@ -686,7 +692,17 @@ def resolve_action(entry: dict[str, Any], accept: set[str]) -> dict[str, Any] | 
         base = dict(sug["transaction"]) if sug and sug.get("action") == "add" else None
         if base is None:
             base, _ = base_add_spec(entry["bill"], entry["account"])
-        return {"action": "add", "transaction": {**base, **overrides}}
+        overrides = dict(overrides)
+        counter = overrides.pop("counter_account", None)
+        spec = {**base, **overrides}
+        if counter:
+            if not spec.get("type") or models.norm_type(str(spec["type"])) != "transfer":
+                raise InvalidArgument(f"{where}的 counter_account 只用于转账", hint='同时给出 "type": "transfer"')
+            # 对方账户按方向放到转出或转入一侧，账单账户留在另一侧（除非也显式覆盖了）
+            d = direction({**entry["bill"], "type": "transfer"})
+            sides = _transfer_sides(d, str(entry["account"]["id"]), str(counter))
+            spec.update({k: v for k, v in sides.items() if k not in overrides or v == counter})
+        return {"action": "add", "transaction": spec}
     if "match" in d or "update" in d:
         op = "match" if "match" in d else "update"
         tx_id = str(d[op])
@@ -739,7 +755,10 @@ def apply_plan(
         res = entry.get("result") or {}
         if res.get("status") in DONE_STATUSES and res.get("tx_id"):
             tx_id = str(res["tx_id"])
-        elif entry["status"] == "matched" and entry.get("decision") in (None, "", "accept"):
+        elif entry["status"] == "matched" and not (
+            isinstance(entry.get("decision"), dict) and "add" in entry["decision"]
+        ):
+            # 已匹配的流水归这一行（skip 也一样）；只有明确判定这一行是另一笔新消费（add）时才释放
             tx_id = str(entry["match"]["id"])
         if tx_id:
             owner.setdefault(tx_id, entry["bill"]["row"])
@@ -787,7 +806,15 @@ def apply_plan(
     known = {str(i) for i in plan.get("known_tx_ids") or []}
     fresh: list[dict[str, Any]] = []
     if any(a["action"] == "add" for _, a in actions):
-        acc_ids = sorted({str(e["account"]["id"]) for e, a in actions if a["action"] == "add"})
+        acc_ids = sorted(
+            {
+                str(ref["id"])
+                for e, a in actions
+                if a["action"] == "add"
+                for ref in (built[e["key"]][2].get("account"), built[e["key"]][2].get("to_account"))
+                if isinstance(ref, dict) and ref.get("id") is not None
+            }
+        )
         rng = plan["range"]
         span_end = max(date.fromisoformat(rng["to"]), models.now_cn().date())
         txs = Ledger(app).transactions(acc_ids, date.fromisoformat(rng["from"]), span_end)
@@ -865,6 +892,25 @@ def _matches_spec(tx: dict[str, Any], preview: dict[str, Any]) -> bool:
     return (tx.get("memo") or "").strip() == (preview.get("memo") or "").strip()
 
 
+def _amount_changes(bill: dict[str, Any], tx: dict[str, Any], target: float) -> dict[str, Any]:
+    """把账单账户那一侧的金额改成 target。
+
+    普通收支和同币种转账直接改金额（两侧一起变）。跨币种转账：账单账户是转入方时只改转入金额；
+    是转出方时改转出金额并保留原来的转入金额（否则会按实时汇率重算另一侧）。
+    """
+    cross = tx.get("to_amount") or tx.get("currency_amount")
+    if tx.get("type") != "transfer" or not cross:
+        return {"amount": target}
+    if tx.get("currency_amount") and not tx.get("to_amount"):
+        raise InvalidArgument(
+            "经典账本的跨币种转账不支持修改金额，请在随手记里手动修改",
+            hint='把这一行的 decision 改成 "skip" 或 {"match": ...}',
+        )
+    if direction(bill) == "credit":
+        return {"to_amount": target}
+    return {"amount": target, "to_amount": tx["to_amount"]}
+
+
 def _find_tx(app: Any, tx_id: str, days: list[str]) -> dict[str, Any]:
     last: FeideeError | None = None
     for d in dict.fromkeys(x for x in days if x):
@@ -908,8 +954,11 @@ def _execute(
 
     # update：把流水改成账单上的金额 / 日期（保留原来的时分），可同时补备注
     changes: dict[str, Any] = {}
-    if "amount" in action["fields"] and not _same_money(models.money(tx.get("amount")), abs(bill["amount"])):
-        changes["amount"] = abs(bill["amount"])
+    target = abs(bill["amount"])
+    side = _side(bill, tx, str(entry["account"]["id"]))
+    current = side[0] if side else models.money(tx.get("amount"))
+    if "amount" in action["fields"] and not _same_money(current, target):
+        changes.update(_amount_changes(bill, tx, target))
     if "time" in action["fields"] and str(tx.get("time"))[:10] != bill["date"]:
         hhmm = str(tx.get("time"))[11:16] or "12:00"
         changes["time"] = f"{bill['date']} {hhmm}"
