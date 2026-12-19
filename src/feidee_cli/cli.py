@@ -755,9 +755,10 @@ def skill_install(agent: str, project: bool, directory: Path | None, force: bool
 
 @skill.command("uninstall", context_settings=CTX)
 @_skill_target_options
-@click.option("--force", is_flag=True, help="也删除被修改过、不是 feidee 装的、或经由符号链接的内容")
+@click.option("--force", is_flag=True, help="也删除符号链接（只删链接本身）、被修改过的、不是 feidee 装的内容")
 def skill_uninstall(agent: str, project: bool, directory: Path | None, force: bool) -> None:
-    """卸载 skill。目录里有其他文件时保留不动；符号链接只删除链接本身。"""
+    """卸载 skill。只删除 feidee 装的内容：符号链接、被修改过的、不是 feidee 装的默认保留，--force 才删除
+    （符号链接只删除链接本身）；目录里有其他文件时保留不动。"""
     output.emit_json({"skill": skill_mod.NAME, "results": skill_mod.uninstall(agent, project, directory, force)})
 
 

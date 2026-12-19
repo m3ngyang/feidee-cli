@@ -55,7 +55,7 @@ HINTS = {
     (
         "uninstall",
         "symlink",
-    ): "经由符号链接（可能指向源码仓库），且不是 feidee 安装的内容，为避免删除原文件已跳过；确认无误后用 --force",
+    ): "这是符号链接（可能指向源码仓库），不是 feidee 安装的，已保留；确认要删除时用 --force（只删除链接本身）",
     ("uninstall", "modified"): "这份说明在安装后被修改过，为保留你的修改未删除；用 --force 删除",
     ("uninstall", "unmanaged"): "这份说明不是 feidee skill install 安装的，未删除；用 --force 删除",
 }
@@ -275,9 +275,9 @@ def uninstall(
     force: bool = False,
     store: Store | None = None,
 ) -> list[dict[str, Any]]:
-    """卸载。skill 目录本身是链接时只删除链接；只删除 feidee 装的原样内容（或与当前版本完全相同的副本），
-    被修改过、不是 feidee 装的、经由符号链接且不是 feidee 装的，默认保留（--force 才删除）；
-    目录里还有其他文件时整体保留。"""
+    """卸载。只删除 feidee 装的原样内容（或与当前版本完全相同的副本）。
+    skill 目录本身是符号链接、被修改过、不是 feidee 装的、经由符号链接且不是 feidee 装的，默认保留，
+    --force 才删除（链接只删除链接本身）；目录里还有其他文件、或目录里没有 SKILL.md 时整体保留。"""
     store = store or Store()
     text = skill_text()
     data, records = _records(store)
@@ -288,6 +288,11 @@ def uninstall(
             record = records.get(str(path))
             try:
                 if path.is_symlink():
+                    # feidee 只写真实目录、从不创建链接，所以这一定是用户自己的配置（如链接到源码仓库）
+                    if not force:
+                        link = {"target": os.readlink(path)}
+                        results.append({**entry, **link, **_skip("uninstall", {}, "symlink", None)})
+                        continue
                     path.unlink()  # 只删除链接，不碰链接指向的内容
                     records.pop(str(path), None)
                     results.append({**entry, "status": "removed_symlink"})
@@ -308,6 +313,11 @@ def uninstall(
                 st = _state(base, path, text, record)
                 via = st.get("via_symlink")
                 state = st["state"]
+                if state == "not_installed":
+                    # 目录在但没有 SKILL.md：没有 feidee 安装的内容可删，目录不是我们的，保留
+                    records.pop(str(path), None)
+                    results.append({**entry, "status": "not_installed"})
+                    continue
                 if state == "up_to_date" and via and not record:
                     state = "unmanaged"  # 经由链接、与当前版本相同但不是 feidee 装的（如源码仓库里的原稿）：同样保护
                 if not force and state in ("modified", "unmanaged"):

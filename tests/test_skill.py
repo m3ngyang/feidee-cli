@@ -236,8 +236,11 @@ def test_uninstall_keeps_foreign_files_and_only_unlinks_symlinks(capsys, fake_ho
     link.symlink_to(target)
 
     code, data = run_json(capsys, "skill", "uninstall")
-    assert statuses(data) == {"claude": "removed_symlink", "agents": "kept"}
-    assert extra.exists() and (target / "SKILL.md").read_text() == "keep me" and not link.exists()
+    assert statuses(data) == {"claude": "skipped_symlink", "agents": "kept"}
+    assert extra.exists() and link.is_symlink()  # 链接是用户自己的配置，默认保留
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude", "--force")
+    assert statuses(data) == {"claude": "removed_symlink"}
+    assert not link.exists() and (target / "SKILL.md").read_text() == "keep me"  # 只删链接，不动目标
 
 
 def test_show_prints_raw_markdown(capsys):
@@ -439,3 +442,10 @@ def test_failed_swap_restores_the_original_symlink(capsys, monkeypatch, fake_hom
     assert code == 1 and link.is_symlink() and os.readlink(link) == str(target)
     assert (target / "SKILL.md").read_text(encoding="utf-8") == "source"
     assert [p.name for p in link.parent.iterdir()] == ["feidee"]  # 临时目录已清理
+
+
+def test_uninstall_leaves_empty_dirs_without_skill_file(capsys, fake_home):
+    empty = fake_home / ".claude/skills/feidee"
+    empty.mkdir(parents=True)
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
+    assert statuses(data) == {"claude": "not_installed"} and empty.is_dir()
