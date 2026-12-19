@@ -73,6 +73,15 @@ jobs:
     steps:
       - name: Run PR Agent
         run: |
+          # PR_AGENT_API 必须是模型 API 的地址；配错时立即失败，而不是让每次调用都报 Connection error
+          case "$OPENAI__API_BASE" in
+            http://*|https://*) ;;
+            *)
+              echo "::error::Repository variable PR_AGENT_API must be the API base URL (http:// or https://)"
+              exit 1
+              ;;
+          esac
+
           cd /app
           PR_URL="${{ github.event.pull_request.html_url }}"
 
@@ -81,16 +90,20 @@ jobs:
             local log
             log=$(mktemp)
             python -m pr_agent.cli --pr_url="$PR_URL" "$cmd" 2>&1 | tee "$log"
-            # pr_agent exits 0 even on failure; detect errors from log output
-            if grep -qE "\| ERROR +\|" "$log"; then
+            # pr_agent exits 0 even on failure; detect errors from log output.
+            # Its log is colourised, so strip ANSI escape codes before matching "| ERROR |".
+            if tr -d '\033' < "$log" | sed -E 's/\[[0-9;]*m//g' | grep -qE "\| ERROR +\|"; then
               echo "::error::pr_agent '$cmd' failed (see ERROR lines above)"
               return 1
             fi
           }
 
-          run_pr_agent describe
-          run_pr_agent review
-          run_pr_agent improve
+          # 三个命令都跑完再汇总结果，避免一个失败就跳过其余
+          status=0
+          run_pr_agent describe || status=1
+          run_pr_agent review || status=1
+          run_pr_agent improve || status=1
+          exit $status
         env:
           CONFIG__GIT_PROVIDER: "github"
           GITHUB__USER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
