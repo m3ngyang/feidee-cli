@@ -31,7 +31,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from .errors import InvalidArgument
+from .errors import FeideeError, InvalidArgument
 from .store import Store
 
 NAME = "feidee"
@@ -81,8 +81,8 @@ def target_dirs(
 ) -> list[tuple[str, Path, Path]]:
     """返回 [(agent, 基准目录, skill 目录)]；directory 为某个 skills 目录时，skill 装在其下的 feidee/。"""
     if directory:
-        base = Path(directory).expanduser().absolute()
-        return [("custom", base, base / NAME)]
+        custom = Path(directory).expanduser().absolute()
+        return [("custom", custom.parent, custom / NAME)]  # 基准取上一级：自定义目录本身是链接时同样受保护
     if agent not in AGENT_CHOICES:
         raise InvalidArgument(f"未知的 agent: {agent}", hint=f"可选 {', '.join(AGENT_CHOICES)}")
     base = (Path.cwd() if project else Path.home()).absolute()
@@ -121,6 +121,25 @@ def _state(base: Path, path: Path, text: str, record: dict[str, Any] | None) -> 
     if record and record.get("sha256") == _sha(content):
         return {"state": "outdated", **extra}  # feidee 装的原样，只是版本旧
     return {"state": "modified" if record else "unmanaged", **extra}
+
+
+def _blocking_ancestor(path: Path) -> Path | None:
+    """从 skill 目录往上找到第一个已存在的目录；途中某一级是文件或失效的符号链接时返回它（无法在其下建目录）。"""
+    for ancestor in path.parents:
+        if ancestor.is_dir():
+            return None
+        if ancestor.exists() or ancestor.is_symlink():
+            return ancestor
+    return None
+
+
+def _fs_error(action: str, path: Path, err: OSError, done: list[dict[str, Any]]) -> FeideeError:
+    """文件系统错误（权限、只读磁盘等）转成结构化错误，并附上此前已完成的目标，便于 Agent 判断状态。"""
+    return FeideeError(
+        f"{action} {path} 失败: {err.strerror or err}",
+        hint="检查目录权限或磁盘是否可写；details.completed 列出此前已完成的位置",
+        completed=done,
+    )
 
 
 def _describe(key: str) -> str | None:
@@ -184,34 +203,56 @@ def install(
         st = _state(base, path, text, records.get(str(path)))
         if st["state"] == "not_a_directory":
             raise InvalidArgument(f"{path} 已存在且不是目录，未做任何修改")
+        if st["state"] != "symlink" and (blocker := _blocking_ancestor(path)):
+            raise InvalidArgument(f"{blocker} 不是目录，无法在其下安装，未做任何修改")
         plans.append((key, path, st))
 
     results: list[dict[str, Any]] = []
-    for key, path, st in plans:
-        entry: dict[str, Any] = {"agent": key, "for": _describe(key), "path": str(path)}
-        if st.get("via_symlink"):
-            entry["via_symlink"] = st["via_symlink"]
-        state = st["state"]
-        if state == "symlink":
-            if not force:
-                results.append({**entry, "target": st["target"], **_skip("install", {}, "symlink", None)})
-                continue
-            path.unlink()  # 只删除链接本身，不碰链接指向的文件
-            state = "not_installed"
-        if state in ("modified", "unmanaged") and not force:
-            results.append(_skip("install", entry, state, st.get("via_symlink")))
-            continue
-        if state == "up_to_date":
-            if str(path) in records:  # 已在管理中：刷新记录的版本号；不接管别人装的同内容副本
-                _remember(records, path, text)
-            results.append({**entry, "status": "unchanged"})
-            continue
-        path.mkdir(parents=True, exist_ok=True)
-        _write_atomic(path / "SKILL.md", text)
-        _remember(records, path, text)
-        results.append({**entry, "status": "installed" if state == "not_installed" else "updated"})
-    store.save_skill_installs(data)
+    try:
+        for key, path, st in plans:
+            entry: dict[str, Any] = {"agent": key, "for": _describe(key), "path": str(path)}
+            if st.get("via_symlink"):
+                entry["via_symlink"] = st["via_symlink"]
+            state = st["state"]
+            try:
+                if state == "symlink":
+                    if not force:
+                        results.append({**entry, "target": st["target"], **_skip("install", {}, "symlink", None)})
+                        continue
+                    _replace_symlink_with_copy(path, text)
+                    _remember(records, path, text)
+                    results.append({**entry, "status": "installed"})
+                    continue
+                if state in ("modified", "unmanaged") and not force:
+                    results.append(_skip("install", entry, state, st.get("via_symlink")))
+                    continue
+                if state == "up_to_date":
+                    if str(path) in records:  # 已在管理中：刷新记录的版本号；不接管别人装的同内容副本
+                        _remember(records, path, text)
+                    results.append({**entry, "status": "unchanged"})
+                    continue
+                path.mkdir(parents=True, exist_ok=True)
+                _write_atomic(path / "SKILL.md", text)
+            except OSError as e:
+                raise _fs_error("写入", path, e, results) from e
+            _remember(records, path, text)
+            results.append({**entry, "status": "installed" if state == "not_installed" else "updated"})
+    finally:
+        store.save_skill_installs(data)  # 即使中途失败，也记住已经写入的位置
     return results
+
+
+def _replace_symlink_with_copy(path: Path, text: str) -> None:
+    """--force 且 skill 目录本身是链接：先在旁边建好新副本，再删除链接并换上，写入失败时链接保持原样。"""
+    tmp_dir = Path(tempfile.mkdtemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new"))
+    try:
+        _write_atomic(tmp_dir / "SKILL.md", text)
+        os.chmod(tmp_dir, 0o755)
+        path.unlink()  # 只删除链接本身，不碰链接指向的文件
+        os.replace(tmp_dir, path)
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
 
 
 def uninstall(
@@ -228,38 +269,44 @@ def uninstall(
     text = skill_text()
     data, records = _records(store)
     results: list[dict[str, Any]] = []
-    for key, base, path in target_dirs(agent, project, directory):
-        entry: dict[str, Any] = {"agent": key, "for": _describe(key), "path": str(path)}
-        record = records.get(str(path))
-        if path.is_symlink():
-            path.unlink()  # 只删除链接，不碰链接指向的内容
+    try:
+        for key, base, path in target_dirs(agent, project, directory):
+            entry: dict[str, Any] = {"agent": key, "for": _describe(key), "path": str(path)}
+            record = records.get(str(path))
+            try:
+                if path.is_symlink():
+                    path.unlink()  # 只删除链接，不碰链接指向的内容
+                    records.pop(str(path), None)
+                    results.append({**entry, "status": "removed_symlink"})
+                    continue
+                if not path.exists():
+                    records.pop(str(path), None)
+                    results.append({**entry, "status": "not_installed"})
+                    continue
+                if not path.is_dir():
+                    results.append({**entry, "status": "kept", "hint": "目标不是目录，未做修改"})
+                    continue
+                others = sorted(p.name for p in path.iterdir() if p.name != "SKILL.md")
+                if others:
+                    # 目录里还有别的文件，说明不是（只是）本工具装的，整体保留，避免误删
+                    hint = f"目录中还有其他文件 {others}，未做修改，请手动处理"
+                    results.append({**entry, "status": "kept", "hint": hint})
+                    continue
+                st = _state(base, path, text, record)
+                via = st.get("via_symlink")
+                state = st["state"]
+                if state == "up_to_date" and via and not record:
+                    state = "unmanaged"  # 经由链接、与当前版本相同但不是 feidee 装的（如源码仓库里的原稿）：同样保护
+                if not force and state in ("modified", "unmanaged"):
+                    results.append(_skip("uninstall", entry, state, via))
+                    continue
+                shutil.rmtree(path)
+            except OSError as e:
+                raise _fs_error("删除", path, e, results) from e
             records.pop(str(path), None)
-            results.append({**entry, "status": "removed_symlink"})
-            continue
-        if not path.exists():
-            records.pop(str(path), None)
-            results.append({**entry, "status": "not_installed"})
-            continue
-        if not path.is_dir():
-            results.append({**entry, "status": "kept", "hint": "目标不是目录，未做修改"})
-            continue
-        others = sorted(p.name for p in path.iterdir() if p.name != "SKILL.md")
-        if others:
-            # 目录里还有别的文件，说明不是（只是）本工具装的，整体保留，避免误删
-            results.append({**entry, "status": "kept", "hint": f"目录中还有其他文件 {others}，未做修改，请手动处理"})
-            continue
-        st = _state(base, path, text, record)
-        via = st.get("via_symlink")
-        state = st["state"]
-        if state == "up_to_date" and via and not record:
-            state = "unmanaged"  # 经由链接、与当前版本相同但不是 feidee 装的（如源码仓库里的原稿）：同样保护
-        if not force and state in ("modified", "unmanaged"):
-            results.append(_skip("uninstall", entry, state, via))
-            continue
-        shutil.rmtree(path)
-        records.pop(str(path), None)
-        results.append({**entry, "status": "removed", **({"via_symlink": via} if via else {})})
-    store.save_skill_installs(data)
+            results.append({**entry, "status": "removed", **({"via_symlink": via} if via else {})})
+    finally:
+        store.save_skill_installs(data)
     return results
 
 

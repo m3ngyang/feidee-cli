@@ -1,6 +1,7 @@
 """`feidee skill`：安装 / 更新 / 卸载 Agent Skill。所有路径都在临时目录里，不碰真实的 ~/.claude、~/.agents。"""
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -314,3 +315,71 @@ def test_symlinked_parent_feidee_owned_copy_is_maintained(capsys, monkeypatch, f
     assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == new_text
     code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
     assert statuses(data) == {"claude": "removed"} and not (repo_skills / "feidee").exists()
+
+
+# ---------------- review: ancestors, --dir symlinks, filesystem errors ----------------
+
+
+needs_permissions = pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root 不受目录权限限制")
+
+
+def test_ancestor_that_is_a_file_fails_before_any_write(capsys, fake_home):
+    (fake_home / ".agents").write_text("a file, not a directory")
+    code, out, err = run(capsys, "skill", "install")
+    assert code == 2 and "不是目录" in err
+    assert not (fake_home / ".claude").exists()  # 第一个目标也没有被写入
+
+
+def test_dangling_symlinked_skills_dir_fails_before_any_write(capsys, fake_home, tmp_path):
+    (fake_home / ".claude").mkdir()
+    (fake_home / ".claude/skills").symlink_to(tmp_path / "missing")
+    code, out, err = run(capsys, "skill", "install")
+    assert code == 2 and not (fake_home / ".agents").exists()
+
+
+def test_custom_dir_that_is_a_symlink_is_protected(capsys, fake_home, tmp_path):
+    repo_skills = tmp_path / "repo" / "skills"
+    (repo_skills / "feidee").mkdir(parents=True)
+    (repo_skills / "feidee" / "SKILL.md").write_text("source draft", encoding="utf-8")
+    link = tmp_path / "linked-skills"
+    link.symlink_to(repo_skills)
+    code, data = run_json(capsys, "skill", "install", "--dir", str(link))
+    assert statuses(data) == {"custom": "skipped_symlink"}
+    assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == "source draft"
+    (repo_skills / "feidee" / "SKILL.md").write_text(skill_text(), encoding="utf-8")
+    code, data = run_json(capsys, "skill", "uninstall", "--dir", str(link))
+    assert statuses(data) == {"custom": "skipped_symlink"} and (repo_skills / "feidee").exists()
+
+
+@needs_permissions
+def test_filesystem_errors_are_structured_and_partial_progress_is_recorded(capsys, fake_home):
+    locked = fake_home / ".agents/skills"
+    locked.mkdir(parents=True)
+    locked.chmod(0o555)
+    try:
+        code, out, err = run(capsys, "skill", "install")
+    finally:
+        locked.chmod(0o755)
+    error = json.loads(err[err.rfind('{\n  "error"') :])["error"]
+    assert code == 1 and error["code"] == "ERROR" and "写入" in error["message"]
+    assert [r["agent"] for r in error["details"]["completed"]] == ["claude"]
+    # 已写入的位置已记入安装记录，之后升级能自动更新
+    code, data = run_json(capsys, "skill", "status", "--agent", "claude")
+    assert data["results"][0]["state"] == "up_to_date" and data["results"][0]["installed_version"]
+
+
+@needs_permissions
+def test_force_keeps_the_symlink_when_the_copy_cannot_be_written(capsys, fake_home, tmp_path):
+    target = tmp_path / "repo-skill"
+    target.mkdir()
+    (target / "SKILL.md").write_text("source", encoding="utf-8")
+    skills = fake_home / ".claude/skills"
+    skills.mkdir(parents=True)
+    (skills / "feidee").symlink_to(target)
+    skills.chmod(0o555)
+    try:
+        code, out, err = run(capsys, "skill", "install", "--agent", "claude", "--force")
+    finally:
+        skills.chmod(0o755)
+    assert code == 1 and (skills / "feidee").is_symlink()  # 失败时链接保持原样
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "source"
