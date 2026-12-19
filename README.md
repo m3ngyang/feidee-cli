@@ -127,6 +127,61 @@ feidee-cli -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/account
 经典账本的「当前账本」是服务端会话状态，可能被其他进程改掉，所以指定了经典账本时，每条命令在读取元数据、
 查询或写入前都会先切换一次。不要同时在不同的经典账本上并发运行命令（神象云账本没有这个限制）。
 
+### 账单对账
+
+拿信用卡等账单和账本比对：先生成计划（不写账本），确认后只补记 / 修改确认过的行，重跑不会重复记账。
+
+```bash
+feidee-cli reconcile plan bill.csv -a 招行信用卡 --save plan.json -o table   # 比对，不写账本
+feidee-cli reconcile apply plan.json --accept add --dry-run               # 预览将要执行的操作
+feidee-cli reconcile apply plan.json --accept add                         # 补记账本里缺的流水
+```
+
+账单是整理好的 CSV（带表头）或 JSON 数组 / JSONL，每行一笔：
+
+```csv
+id,date,post_date,amount,description,category
+T1,2026-12-03,2026-12-04,35.00,星巴克,
+T2,2026-12-05,2026-12-06,50.00,地铁充值,交通
+T3,2026-12-06,2026-12-07,-20.00,退款,
+```
+
+- 必填 `date`（交易日）和 `amount`（结算金额：正数为扣款，负数为存入，如退款、还款）；账户用 `account` 列或 `--account`。
+  金额以 `.` 为小数点，可带千分位逗号（`1,234.50`）和币种符号；`35,00` 这类逗号小数会报错而不是被读错。
+- 可选 `post_date`（入账日）、`currency`（默认账户币种）、`id`（账单交易标识）、`description`（补记时作为备注）、
+  `original_amount` / `original_currency`（境外消费的原币），以及补记用的 `type` / `category` / `counter_account`（转账对方账户）/ `memo`。
+  也接受「交易日、入账日、金额、币种、摘要」等中文列名。
+
+计划给每行标出状态，并附匹配依据和候选流水：
+
+| 状态 | 含义 |
+|---|---|
+| `matched` | 已记：同账户、同币种、结算金额相同，日期与交易日或入账日相差不超过 `--window`（默认 3 天） |
+| `to_add` | 账本里没有，建议补记（附补记参数；缺科目等字段时标在 `missing`） |
+| `mismatch` | 有差异：附近有金额相近（`--tolerance`，默认 5%）或等于原币金额、或金额相同但日期稍远的流水；或账单币种与账户币种不同 |
+| `ambiguous` | 有多个相符的候选，无法确定是哪一笔 |
+
+一笔流水最多对应账单的一行：同日同额的两行是两笔独立的消费，账本里只有一笔时，另一行会被列为 `to_add`。
+账单同时包含两个账户时，一笔转账的转出、转入两侧可以分别对应各自账户的一行；两侧都没记过时只建议补记一次。
+计划还列出 `ledger_only`：账单期间内账本里有、账单里没有的流水。
+
+`apply` 只执行确认过的操作：`--accept add` 补记 `to_add` 行，`--accept memo` 给已匹配的流水补备注（追加在原备注后面），
+`--accept all` 两者都做。有差异和多候选的行只按计划文件里逐行写的 `decision` 处理：
+
+```json
+"decision": "skip"
+"decision": {"add": {"category": "餐饮"}}
+"decision": {"match": "<流水ID>", "append_memo": true}
+"decision": {"update": "<流水ID>", "fields": ["amount", "time"]}
+```
+
+跨币种转入账单账户（例如用美元账户还人民币信用卡）时，账单金额是转入金额，补记还需要在 decision 里给出转出账户的金额：
+`{"add": {"counter_account": "美元账户", "amount": 100}}`。
+
+每处理一行就把结果（流水 ID、状态）写回计划文件，再次 `apply` 跳过已成功的行；中途失败修正后重跑会从失败的那一行继续。
+补记前会检查生成计划之后账本里新出现的流水，已有完全相同的一笔（例如上次提交成功但没来得及写回结果）就直接认领，不重复提交。
+计划绑定生成它的账本，用在其他账本上会报错。
+
 ### 日期与时间
 
 - 日期：`2026-12-19`、`2026.12.19`、`20261219`、`today`、`yesterday`、`-7`（7 天前）
@@ -293,6 +348,7 @@ resolver.py   名称 → ID（精确匹配、一级/二级、歧义与候选）
 jsonish.py    解析随手记返回的 JS 字面量（如 {result:'ok'}）
 store.py      ~/.config/feidee-cli 下的会话、配置、缓存
 skill.py      安装随包发布的 Agent Skill（feidee-cli skill install / status / uninstall）
+reconcile.py  账单对账：读账单、一对一匹配、生成计划、按确认执行并写回结果
 ```
 
 ### 经典账本接口

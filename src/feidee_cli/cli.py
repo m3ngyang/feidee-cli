@@ -891,6 +891,136 @@ def api_cmd(
         )
 
 
+# ======================= reconcile =======================
+
+
+@cli.group(context_settings=CTX)
+def reconcile() -> None:
+    """账单对账：拿信用卡等账单和账本比对，先出计划，确认后再补记 / 修改，可安全重跑。
+
+    \b
+      feidee-cli reconcile plan bill.csv -a 招行信用卡 --save plan.json   # 只比对，不写账本
+      feidee-cli reconcile apply plan.json --accept add --dry-run        # 预览将要执行的操作
+      feidee-cli reconcile apply plan.json --accept add                  # 补记账本里缺的流水
+    """
+
+
+@reconcile.command("plan", context_settings=CTX)
+@click.argument("file", type=click.File("r", encoding="utf-8-sig"), default="-")
+@click.option("--account", "-a", help="账单对应的账户（账单里没有 account 列时必填）")
+@click.option("--window", default=3, show_default=True, help="日期窗口：流水日期与交易日或入账日相差不超过这么多天")
+@click.option(
+    "--tolerance",
+    default=5.0,
+    show_default=True,
+    help="金额差在这个百分比以内、日期在窗口内的流水列为「有差异」的候选",
+)
+@click.option("--save", "save_to", type=click.Path(dir_okay=False, path_type=Path), help="把计划写入这个文件")
+@pass_state
+def reconcile_plan(
+    state: State, file, account: str | None, window: int, tolerance: float, save_to: Path | None
+) -> None:
+    """比对账单与账本，生成对账计划（不写账本）。
+
+    FILE 为 CSV（带表头）或 JSON 数组 / JSONL（默认读 stdin）。每行字段：
+
+    \b
+      date             交易日（必填）          post_date        入账日
+      amount           结算金额（必填）：正数为扣款（消费、转出），负数为存入（退款、还款）
+      account          账户（或用 --account）  currency         结算币种（默认账户币种）
+      id               账单交易标识            description      商户 / 摘要（补记时作为备注）
+      original_amount / original_currency     境外消费的原币金额与币种
+      type / category / counter_account / memo / member / project / store   补记时使用
+
+    每行状态：matched 已记、to_add 建议补记、mismatch 有差异、ambiguous 有多个候选。
+    一笔流水最多对应一行，同日同额的两行视为两笔独立的消费。
+    """
+    from . import reconcile as rec
+
+    raw, warnings = rec.read_bill(file.read(), getattr(file, "name", "") or "")
+    plan = rec.build_plan(
+        state.app,
+        raw,
+        default_account=account,
+        window=window,
+        tolerance=tolerance / 100,
+        source=None if getattr(file, "name", "-") in ("-", "<stdin>") else str(file.name),
+        warnings=warnings,
+    )
+    if save_to:
+        rec.save_plan(save_to, plan)
+        plan = {"saved_to": str(save_to), **plan}
+    rows = [
+        {
+            "row": r["bill"]["row"],
+            "date": r["bill"]["date"],
+            "amount": r["bill"]["amount"],
+            "description": r["bill"].get("description"),
+            "status": r["status"],
+            "tx": (r.get("match") or {}).get("id") or (f"{len(r['candidates'])} 个候选" if r.get("candidates") else ""),
+            "suggested": (r.get("suggested") or {}).get("action"),
+        }
+        for r in plan["rows"]
+    ]
+    cols = [
+        ("row", "行"),
+        ("date", "交易日"),
+        ("amount", "金额"),
+        ("description", "描述"),
+        ("status", "状态"),
+        ("tx", "流水"),
+        ("suggested", "建议"),
+    ]
+    show(state, plan, (rows, cols))
+
+
+@reconcile.command("apply", context_settings=CTX)
+@click.argument("plan_file", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option(
+    "--accept",
+    multiple=True,
+    type=click.Choice(["add", "memo", "all"]),
+    help="接受这类建议：add 补记 to_add 行；memo 给已匹配的流水补备注；all 两者都接受。可多次指定",
+)
+@click.option("--dry-run", is_flag=True, help="只列出将要执行的操作，不写账本、不改计划文件")
+@pass_state
+def reconcile_apply(state: State, plan_file: Path, accept: tuple[str, ...], dry_run: bool) -> None:
+    """执行对账计划中已确认的操作，结果逐行写回计划文件；再次运行会跳过已成功的行。
+
+    \b
+    确认方式（二选一，可混用）：
+      --accept add / memo / all          批量接受建议
+      在计划文件里给某行写 "decision"：
+        "accept"                         接受这一行的建议
+        "skip"                           不处理
+        {"add": {"category": "餐饮"}}     补记（可覆盖 type/amount/category/account/time/memo 等字段）
+        {"match": "<流水ID>", "append_memo": true}   认定为某个候选流水（可顺便补备注）
+        {"update": "<流水ID>", "fields": ["amount", "time"]}   把候选流水改成账单上的金额 / 日期
+
+    日期、金额、币种有冲突的行（mismatch）和多候选的行（ambiguous）只按 decision 处理，--accept 不会动它们。
+    """
+    from . import reconcile as rec
+
+    plan = rec.load_plan(plan_file)
+    book = plan["book"]  # load_plan 已确认有账本 ID
+    if state.book is None:
+        state.book = str(book["id"])
+    app = state.app
+    # dry-run 也要在计划绑定的账本上解析科目、账户；for_write=True 只切换账本，不写数据
+    book_id = app.ensure_book(for_write=True)
+    if str(book_id) != str(book.get("id")):
+        raise InvalidArgument(
+            f"计划是为账本「{book.get('name') or book.get('id')}」生成的，与当前选择的账本不同",
+            hint="去掉 -b，或用生成计划时的账本",
+        )
+    accepted = set(accept)
+    if "all" in accepted:
+        accepted |= {"add", "memo"}
+    result = rec.apply_plan(app, plan, plan_file, accept=accepted, dry_run=dry_run)
+    rows = result.get("results") or result.get("actions") or []
+    show(state, result, (rows, [("row", "行"), ("action", "操作"), ("status", "结果"), ("tx_id", "流水")]))
+
+
 # ======================= 通用选项 =======================
 # -o / -b 既可写在子命令前，也可写在子命令后（Agent 往往把它们放在末尾）
 

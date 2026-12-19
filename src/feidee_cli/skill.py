@@ -75,6 +75,24 @@ def current_version() -> str:
     return feidee_cli.__version__
 
 
+def _version_key(version: Any) -> tuple[int, ...] | None:
+    """「0.3.0」→ (0, 3, 0)；「0.3.0.dev1」只取数字前缀 (0, 3, 0)；完全无法解析时返回 None（不比较）。"""
+    parts: list[int] = []
+    for p in str(version or "").split("."):
+        if not p.isdigit():
+            break
+        parts.append(int(p))
+    return tuple(parts) if parts else None
+
+
+def _is_older(version: str, than: Any) -> bool:
+    a, b = _version_key(version), _version_key(than)
+    if a is None or b is None:
+        return False
+    n = max(len(a), len(b))  # 补零后比较：0.3 与 0.3.0 视为同一版本
+    return a + (0,) * (n - len(a)) < b + (0,) * (n - len(b))
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -150,6 +168,27 @@ def _fs_error(action: str, path: Path, err: OSError, done: list[dict[str, Any]])
         hint="检查目录权限或磁盘是否可写；details.completed 列出此前已完成的位置",
         completed=done,
     )
+
+
+def _save_records(store: Store, data: dict[str, Any], done: list[dict[str, Any]]) -> None:
+    """保存安装记录；失败（配置目录只读、磁盘满等）时转成结构化错误，而不是抛出原始 OSError。"""
+    try:
+        store.save_skill_installs(data)
+    except OSError as e:
+        raise FeideeError(
+            f"保存安装记录 {store.root / 'skill-installs.json'} 失败: {e.strerror or e}",
+            hint="skill 文件已按 details.completed 处理，但没能记下安装记录；"
+            "检查配置目录（FEIDEE_HOME）是否可写后重新运行同一命令",
+            completed=done,
+        ) from e
+
+
+def _save_records_quietly(store: Store, data: dict[str, Any]) -> None:
+    """已经在报告另一个错误时保存记录：保存失败不能掩盖原来的错误。"""
+    try:
+        store.save_skill_installs(data)
+    except OSError:
+        pass
 
 
 def _describe(key: str) -> str | None:
@@ -268,8 +307,10 @@ def install(
                 raise _fs_error("写入", path, e, results) from e
             _remember(records, path, text)
             results.append({**entry, "status": "installed" if state == "not_installed" else "updated"})
-    finally:
-        store.save_skill_installs(data)  # 即使中途失败，也记住已经写入的位置
+    except BaseException:
+        _save_records_quietly(store, data)  # 即使中途失败，也记住已经写入的位置
+        raise
+    _save_records(store, data, results)
     return results
 
 
@@ -357,13 +398,16 @@ def uninstall(
                 raise _fs_error("删除", path, e, results) from e
             records.pop(str(path), None)
             results.append({**entry, "status": "removed", **({"via_symlink": via} if via else {})})
-    finally:
-        store.save_skill_installs(data)
+    except BaseException:
+        _save_records_quietly(store, data)
+        raise
+    _save_records(store, data, results)
     return results
 
 
 def auto_refresh(store: Store | None = None) -> dict[str, list[str]]:
     """CLI 升级后第一次运行时调用：把 feidee-cli 装的、未被改动的旧版本说明静默更新为当前版本。
+    只升级、不降级：由更新版本的 CLI 装的副本保持不动（需要时用 `feidee-cli skill install` 显式覆盖）。
 
     每个 CLI 版本只检查一次（记录在 checked_version），平时只读一个小 JSON 文件。
     返回 {"updated": [...], "modified": [...], "failed": [...]}：
@@ -396,6 +440,10 @@ def auto_refresh(store: Store | None = None) -> dict[str, list[str]]:
                     content = f.read_text(encoding="utf-8")
                 except UnicodeDecodeError:
                     modified.append(str(path))
+                    continue
+                if _is_older(version, record.get("version")):
+                    # 由更新版本的 CLI 装的（例如同时装了开发版和发布版）：自动更新只升级、不降级，
+                    # 内容恰好相同时也不把记录改成旧版本号
                     continue
                 if content == text:
                     _remember(records, path, text)

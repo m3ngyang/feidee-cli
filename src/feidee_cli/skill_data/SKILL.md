@@ -53,6 +53,21 @@ feidee-cli report account 招商银行 --month this  # 单账户每日对账
 
 需要给用户看表格时加 `-o table`；自己解析时保持默认 JSON。
 
+## 账单对账
+
+用户给出信用卡等账单、想知道哪些记了哪些漏了时：
+
+1. 把账单整理成 CSV 或 JSON：每行 `date`（交易日）、`amount`（结算金额，扣款为正、退款/还款为负），
+   有的话再带 `post_date`、`id`（账单交易标识）、`description`、`currency`、`original_amount`/`original_currency`；
+   能判断科目时填 `category`（二级科目），退款填 `type: income`，还款填 `type: transfer` 和 `counter_account`。
+2. `feidee-cli reconcile plan bill.json -a 信用卡账户 --save plan.json`，把 `summary` 和需要确认的行告诉用户：
+   `to_add`（建议补记）、`mismatch`（金额/日期/币种对不上）、`ambiguous`（多个候选）、`ledger_only`（账本有账单没有）。
+3. 用户同意后：`feidee-cli reconcile apply plan.json --accept add --dry-run` 预览，再去掉 `--dry-run` 执行。
+   `mismatch` / `ambiguous` 的行要问用户，再在计划文件里写该行的 `decision`
+   （`"skip"`、`{"add": {...}}`、`{"match": "流水ID"}`、`{"update": "流水ID", "fields": ["amount"]}`）。
+   跨币种转入（如美元账户还人民币信用卡）时还要问用户转出了多少，写进 `{"add": {"amount": 转出金额}}`。
+4. `apply` 可以安全重跑：已成功的行会跳过，中途失败从失败的那一行继续。不要为了重试而重新 `tx add`。
+
 ## 神象云账本的差异
 
 - ID 是字符串，原样传回即可。
