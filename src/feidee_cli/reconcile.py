@@ -506,6 +506,7 @@ def build_plan(
         "warnings": warnings or [],
         "rows": plan_rows,
         "ledger_only": ledger_only,
+        "scanned_accounts": account_ids,
         "known_tx_ids": sorted(by_id),
     }
 
@@ -629,6 +630,8 @@ def load_plan(path: str | Path) -> dict[str, Any]:
         raise InvalidArgument(f"{p} 不是 `feidee-cli reconcile plan` 生成的计划")
     if plan.get("version") != PLAN_VERSION:
         raise InvalidArgument(f"计划版本 {plan.get('version')} 不受支持，请重新生成计划")
+    if not isinstance(plan.get("book"), dict) or plan["book"].get("id") in (None, ""):
+        raise InvalidArgument(f"计划文件 {p} 缺少账本信息", hint="重新运行 `feidee-cli reconcile plan` 生成计划")
     return plan
 
 
@@ -705,10 +708,10 @@ def resolve_action(entry: dict[str, Any], accept: set[str]) -> dict[str, Any] | 
         if counter:
             if not spec.get("type") or models.norm_type(str(spec["type"])) != "transfer":
                 raise InvalidArgument(f"{where}的 counter_account 只用于转账", hint='同时给出 "type": "transfer"')
-            # 对方账户按方向放到转出或转入一侧，账单账户留在另一侧（除非也显式覆盖了）
+            # 对方账户按方向放到转出或转入一侧，账单账户留在另一侧；显式给出的 account / to_account 优先
             d = direction({**entry["bill"], "type": "transfer"})
             sides = _transfer_sides(d, str(entry["account"]["id"]), str(counter))
-            spec.update({k: v for k, v in sides.items() if k not in overrides or v == counter})
+            spec.update({k: v for k, v in sides.items() if k not in overrides})
         return {"action": "add", "transaction": spec}
     if "match" in d or "update" in d:
         op = "match" if "match" in d else "update"
@@ -809,37 +812,40 @@ def apply_plan(
             "undecided": pending,
         }
 
-    # 计划生成后账本里新出现的流水：用来认领上次已提交、但没来得及记下结果的补记
+    # 补记要写入的账户里现有的流水：用来认领上次已提交、但没来得及记下结果的补记
     known = {str(i) for i in plan.get("known_tx_ids") or []}
-    fresh: list[dict[str, Any]] = []
-    if any(a["action"] == "add" for _, a in actions):
-        acc_ids = sorted(
-            {
-                str(ref["id"])
-                for e, a in actions
-                if a["action"] == "add"
-                for ref in (built[e["key"]][2].get("account"), built[e["key"]][2].get("to_account"))
-                if isinstance(ref, dict) and ref.get("id") is not None
-            }
-        )
+    scanned = {str(i) for i in plan.get("scanned_accounts") or []}
+    snapshot: list[dict[str, Any]] = []
+    add_targets = {e["key"]: _targets(built[e["key"]][2]) for e, a in actions if a["action"] == "add"}
+    if add_targets:
         rng = plan["range"]
         span_end = max(date.fromisoformat(rng["to"]), models.now_cn().date())
-        txs = Ledger(app).transactions(acc_ids, date.fromisoformat(rng["from"]), span_end)
-        fresh = [t for t in txs if str(t["id"]) not in known]
+        all_targets = sorted(set().union(*add_targets.values()))
+        snapshot = Ledger(app).transactions(all_targets, date.fromisoformat(rng["from"]), span_end)
     claimed = set(owner)
 
     results = []
     for entry, action in actions:
         row_no = entry["bill"]["row"]
         if action["action"] == "skip":
-            results.append({"row": row_no, "key": entry["key"], "status": "skipped"})
+            results.append({"row": row_no, "key": entry["key"], "action": "skip", "status": "skipped"})
             continue
-        entry["result"] = {"status": "pending", "action": action["action"], "at": _now()}
+        fresh: list[dict[str, Any]] = []
+        trace: dict[str, Any] = {}
+        if action["action"] == "add":
+            fresh, trace = _fresh_for(entry, add_targets[entry["key"]], snapshot, known, scanned)
+        entry["result"] = {"status": "pending", "action": action["action"], "at": _now(), **trace}
         save_plan(path, plan)
         try:
             result = _execute(app, entry, action, built.get(entry["key"]), fresh, claimed)
         except FeideeError as e:
-            entry["result"] = {"status": "failed", "action": action["action"], "at": _now(), "error": e.to_dict()}
+            entry["result"] = {
+                "status": "failed",
+                "action": action["action"],
+                "at": _now(),
+                "error": e.to_dict(),
+                **trace,
+            }
             save_plan(path, plan)
             raise type(e)(
                 f"第 {row_no} 行处理失败: {e.message}",
@@ -851,7 +857,7 @@ def apply_plan(
         save_plan(path, plan)
         if result.get("tx_id"):
             claimed.add(str(result["tx_id"]))
-        results.append({"row": row_no, "key": entry["key"], **result})
+        results.append({"row": row_no, "key": entry["key"], "action": action["action"], **result})
 
     counts: dict[str, int] = defaultdict(int)
     for r in results:
@@ -866,12 +872,50 @@ def apply_plan(
     }
 
 
+def _targets(preview: dict[str, Any]) -> set[str]:
+    return {r for r in (_ref_id(preview.get("account")), _ref_id(preview.get("to_account"))) if r}
+
+
+def _touches(tx: dict[str, Any], accounts: set[str]) -> bool:
+    return _ref_id(tx.get("account")) in accounts or _ref_id(tx.get("to_account")) in accounts
+
+
+def _fresh_for(
+    entry: dict[str, Any],
+    targets: set[str],
+    snapshot: list[dict[str, Any]],
+    known: set[str],
+    scanned: set[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """这一行补记可以认领的「新出现」流水，以及要记在结果里、供下次重试使用的基准。
+
+    - 上次尝试过（结果里有 seen）：上次提交前这些账户里已有的流水都不算新的；
+    - 首次尝试、写入的账户都在计划扫描过的范围内：生成计划时没有的流水算新的；
+    - 首次尝试、写入计划没扫描过的账户（例如 decision 改了账户）：无从判断哪些是新的，不认领。
+    """
+    prev = entry.get("result") or {}
+    in_targets = [t for t in snapshot if _touches(t, targets)]
+    if prev.get("seen") is not None and targets <= set(prev.get("seen_accounts") or []):
+        baseline = {str(i) for i in prev["seen"]}
+        fresh = [t for t in in_targets if str(t["id"]) not in baseline]
+        trace = {"seen": prev["seen"], "seen_accounts": prev["seen_accounts"]}
+    else:
+        fresh = [t for t in in_targets if str(t["id"]) not in known] if targets <= scanned else []
+        trace = {"seen": sorted(str(t["id"]) for t in in_targets), "seen_accounts": sorted(targets)}
+    return fresh, trace
+
+
 def _now() -> str:
     return models.iso(models.now_cn().replace(microsecond=0))
 
 
 def _describe(entry: dict[str, Any], action: dict[str, Any], built: Any) -> dict[str, Any]:
-    out: dict[str, Any] = {"row": entry["bill"]["row"], "key": entry["key"], "action": action["action"]}
+    out: dict[str, Any] = {
+        "row": entry["bill"]["row"],
+        "key": entry["key"],
+        "action": action["action"],
+        "status": "planned",
+    }
     if action["action"] == "add" and built:
         out["transaction"] = built[2]
     for k in ("tx_id", "text", "memo", "fields", "append_memo"):

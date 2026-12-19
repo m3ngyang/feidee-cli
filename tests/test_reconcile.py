@@ -295,7 +295,14 @@ def test_ambiguous_row_decisions(tmp_path):
     ok = rec.load_plan(path)
     ok["rows"][0]["decision"] = {"match": "c", "append_memo": True}
     out = rec.apply_plan(app, ok, path, accept=set())
-    assert out["results"][0] == {"row": 1, "key": "id:T4", "status": "matched", "tx_id": "c", "memo": "超市"}
+    assert out["results"][0] == {
+        "row": 1,
+        "key": "id:T4",
+        "action": "match",
+        "status": "matched",
+        "tx_id": "c",
+        "memo": "超市",
+    }
     assert rec.load_plan(path)["rows"][0]["result"]["tx_id"] == "c"
 
 
@@ -588,3 +595,44 @@ def test_currency_codes_compare_case_insensitively():
     app.accounts = [CARD, DEBIT, lower]
     plan = plan_of(app, [{"date": "2026-12-05", "amount": 20, "currency": "USD"}], account="美元卡")
     assert statuses(plan) == ["matched"]
+
+
+def test_existing_transactions_in_an_unscanned_account_are_never_claimed(tmp_path):
+    # decision 把补记改到计划没扫描过的账户；那里早就有一笔完全相同的流水，不能被当成上次的补记
+    old = tx("old", "2026-12-05", 50.0, account=DEBIT, memo="地铁")
+    old["category"] = {"id": "c-traffic", "name": "交通"}
+    app = FakeApp([old])
+    plan = plan_of(app, [{"date": "2026-12-05", "amount": 50, "category": "交通", "description": "地铁"}])
+    assert plan["scanned_accounts"] == ["acc-card"]
+    plan["rows"][0]["decision"] = {"add": {"account": "工资卡"}}
+    out = apply(app, plan, tmp_path / "plan.json")
+    assert out["counts"] == {"added": 1} and len(app.submitted) == 1
+
+
+def test_explicit_transfer_side_overrides_win_over_counter_account(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-21", "amount": 500, "type": "transfer"}])  # 从信用卡转出
+    plan["rows"][0]["decision"] = {"add": {"counter_account": "工资卡", "to_account": "美元卡"}}
+    apply(app, plan, tmp_path / "plan.json")
+    t = app.submitted[0]
+    assert t["account"]["id"] == "acc-card" and t["to_account"]["id"] == "acc-usd"
+
+
+def test_plans_without_a_book_are_rejected(tmp_path):
+    plan = plan_of(FakeApp(), ACCEPTANCE_BILL)
+    plan["book"] = {}
+    path = tmp_path / "plan.json"
+    rec.save_plan(path, plan)
+    with pytest.raises(InvalidArgument) as e:
+        rec.load_plan(path)
+    assert "账本" in e.value.message
+
+
+def test_cli_apply_table_shows_actions_and_results(capsys, cli_app, tmp_path):
+    plan = rec.build_plan(cli_app, ACCEPTANCE_BILL, default_account="招行信用卡")
+    path = tmp_path / "plan.json"
+    rec.save_plan(path, plan)
+    code, out, _ = run(capsys, "reconcile", "apply", str(path), "--accept", "add", "--dry-run", "-o", "table")
+    assert code == 0 and out.count("planned") == 2 and out.count("add") >= 2
+    code, out, _ = run(capsys, "reconcile", "apply", str(path), "--accept", "add", "-o", "table")
+    assert code == 0 and out.count("added") == 2 and "new-" in out

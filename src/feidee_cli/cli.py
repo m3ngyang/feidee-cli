@@ -1002,9 +1002,9 @@ def reconcile_apply(state: State, plan_file: Path, accept: tuple[str, ...], dry_
     from . import reconcile as rec
 
     plan = rec.load_plan(plan_file)
-    book = plan.get("book") or {}
+    book = plan["book"]  # load_plan 已确认有账本 ID
     if state.book is None:
-        state.book = str(book.get("id"))
+        state.book = str(book["id"])
     app = state.app
     book_id = app.ensure_book(for_write=not dry_run)
     if str(book_id) != str(book.get("id")):
