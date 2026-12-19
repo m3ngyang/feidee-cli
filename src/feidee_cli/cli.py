@@ -71,6 +71,26 @@ def cli(ctx: click.Context, book: str | None, fmt: str, verbose: bool) -> None:
         # urllib3 会把完整 URL（含登录参数）打到 DEBUG 日志里；我们自己的日志已脱敏
         logging.getLogger("urllib3").setLevel(logging.WARNING)
     ctx.obj = State(book, fmt)
+    if ctx.invoked_subcommand != "skill":
+        _refresh_skill()
+
+
+def _refresh_skill() -> None:
+    """CLI 升级后第一次运行：自动更新 feidee 装的、未被改动的 Agent Skill（每个版本只检查一次）。"""
+    try:
+        result = skill_mod.auto_refresh()
+    except Exception as e:  # 自动更新失败不能影响正常命令
+        logging.getLogger("feidee").debug("skill auto refresh failed: %s", e)
+        return
+    if result["updated"]:
+        output.event("skill_updated", version=__version__, paths=result["updated"])
+    if result["modified"]:
+        output.event(
+            "warning",
+            message="这些位置的 feidee skill 被本地修改过，未自动更新到新版本；"
+            "`feidee skill status` 查看，`feidee skill install --force` 覆盖",
+            paths=result["modified"],
+        )
 
 
 # ======================= auth =======================
@@ -708,10 +728,14 @@ def _skill_target_options(f):
 @click.option(
     "--force",
     is_flag=True,
-    help="经由符号链接时也写入：skill 目录本身是链接则替换为独立副本；上级目录是链接则覆盖已有内容",
+    help="覆盖被修改过或不是 feidee 装的内容；skill 目录本身是符号链接时替换为独立副本",
 )
 def skill_install(agent: str, project: bool, directory: Path | None, force: bool) -> None:
-    """安装或更新 skill。升级 feidee 后再运行一次即可让说明与 CLI 版本保持一致。"""
+    """安装或更新 skill。
+
+    升级 feidee 后，由 feidee 安装且未被改动的副本会在下次运行任意 feidee 命令时自动更新；
+    被修改过、不是 feidee 装的、或经由符号链接的已有内容不会被覆盖，需要时加 --force。
+    """
     results = skill_mod.install(agent, project, directory, force)
     output.emit_json(
         {
@@ -725,7 +749,7 @@ def skill_install(agent: str, project: bool, directory: Path | None, force: bool
 
 @skill.command("uninstall", context_settings=CTX)
 @_skill_target_options
-@click.option("--force", is_flag=True, help="经由符号链接目录（如 ~/.claude/skills 是链接）时也删除")
+@click.option("--force", is_flag=True, help="也删除被修改过、不是 feidee 装的、或经由符号链接的内容")
 def skill_uninstall(agent: str, project: bool, directory: Path | None, force: bool) -> None:
     """卸载 skill。目录里有其他文件时保留不动；符号链接只删除链接本身。"""
     output.emit_json({"skill": skill_mod.NAME, "results": skill_mod.uninstall(agent, project, directory, force)})
@@ -734,7 +758,15 @@ def skill_uninstall(agent: str, project: bool, directory: Path | None, force: bo
 @skill.command("status", context_settings=CTX)
 @_skill_target_options
 def skill_status(agent: str, project: bool, directory: Path | None) -> None:
-    """查看各位置是否已安装、是否与当前 CLI 版本一致（up_to_date / outdated / not_installed / symlink）。"""
+    """查看各位置的安装状态。
+
+    \b
+    up_to_date     与当前 CLI 自带的说明一致
+    outdated       feidee 装的旧版本、未被改动（升级 CLI 后下次运行任意命令会自动更新）
+    modified       feidee 装的，但之后被修改过（不会自动覆盖，install --force 覆盖）
+    unmanaged      不是 feidee 装的（如 npx skills、手动复制），内容不同
+    not_installed  未安装；symlink  skill 目录本身是符号链接
+    """
     output.emit_json(
         {"skill": skill_mod.NAME, "version": __version__, "results": skill_mod.status(agent, project, directory)}
     )

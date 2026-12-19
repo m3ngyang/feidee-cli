@@ -75,15 +75,95 @@ def test_install_default_targets_claude_and_agents(capsys, fake_home):
     assert statuses(data) == {"claude": "unchanged", "agents": "unchanged"}
 
 
-def test_outdated_skill_is_updated(capsys, fake_home):
+def upgrade(monkeypatch, text="# feidee skill v2\n", version="9.9.9"):
+    """模拟 CLI 升级：包里自带的 SKILL.md 和版本号都变了。"""
+    import feidee_cli
+    import feidee_cli.skill as skill_mod
+
+    monkeypatch.setattr(skill_mod, "skill_text", lambda: text)
+    monkeypatch.setattr(feidee_cli, "__version__", version)
+    return text
+
+
+def any_command(capsys):
+    """运行一个不联网、非 skill 的命令（参数校验失败即返回），用来触发升级后的自动刷新。"""
+    code, out, err = run(capsys, "tx", "add", "payout", "0", "-c", "x", "-a", "y")
+    assert code == 2
+    return [json.loads(line) for line in err.splitlines() if line.startswith('{"event"')]
+
+
+def test_upgrade_auto_refreshes_untouched_copies(capsys, monkeypatch, fake_home):
     run_json(capsys, "skill", "install")
-    stale = fake_home / ".agents/skills/feidee/SKILL.md"
-    stale.write_text("old version", encoding="utf-8")
+    new_text = upgrade(monkeypatch)
     code, data = run_json(capsys, "skill", "status")
-    assert {r["agent"]: r["state"] for r in data["results"]} == {"claude": "up_to_date", "agents": "outdated"}
+    assert {r["agent"]: (r["state"], r["installed_version"]) for r in data["results"]} == {
+        "claude": ("outdated", "0.1.0"),
+        "agents": ("outdated", "0.1.0"),
+    }
+    events = any_command(capsys)
+    assert [e["event"] for e in events] == ["skill_updated"] and len(events[0]["paths"]) == 2
+    for sub in (".claude/skills/feidee", ".agents/skills/feidee"):
+        assert (fake_home / sub / "SKILL.md").read_text(encoding="utf-8") == new_text
+    assert any_command(capsys) == []  # 每个版本只检查一次
+    code, data = run_json(capsys, "skill", "status")
+    assert {r["state"] for r in data["results"]} == {"up_to_date"}
+    assert {r["installed_version"] for r in data["results"]} == {"9.9.9"}
+
+
+def test_local_edits_are_never_overwritten_automatically(capsys, monkeypatch, fake_home):
+    run_json(capsys, "skill", "install")
+    edited = fake_home / ".claude/skills/feidee/SKILL.md"
+    edited.write_text(skill_text() + "\n我自己的补充\n", encoding="utf-8")
+    new_text = upgrade(monkeypatch)
+    events = any_command(capsys)
+    assert {e["event"] for e in events} == {"skill_updated", "warning"}
+    warning = next(e for e in events if e["event"] == "warning")
+    assert warning["paths"] == [str(edited.parent)]
+    assert "我自己的补充" in edited.read_text(encoding="utf-8")  # 保留本地修改
+    assert (fake_home / ".agents/skills/feidee/SKILL.md").read_text(encoding="utf-8") == new_text
+
+    code, data = run_json(capsys, "skill", "status", "--agent", "claude")
+    assert data["results"][0]["state"] == "modified"
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")
+    assert statuses(data) == {"claude": "skipped_modified"} and "我自己的补充" in edited.read_text(encoding="utf-8")
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude", "--force")
+    assert statuses(data) == {"claude": "updated"} and edited.read_text(encoding="utf-8") == new_text
+
+
+def test_copies_not_installed_by_feidee_are_left_alone(capsys, fake_home):
+    # 例如用 npx skills 装的、或手动复制的旧说明
+    foreign = fake_home / ".agents/skills/feidee/SKILL.md"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_text("installed by another tool", encoding="utf-8")
+    code, data = run_json(capsys, "skill", "status", "--agent", "agents")
+    assert data["results"][0]["state"] == "unmanaged"
     code, data = run_json(capsys, "skill", "install")
-    assert statuses(data) == {"claude": "unchanged", "agents": "updated"}
-    assert stale.read_text(encoding="utf-8") == skill_text()
+    assert statuses(data) == {"claude": "installed", "agents": "skipped_unmanaged"}
+    assert foreign.read_text(encoding="utf-8") == "installed by another tool"
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "agents")
+    assert statuses(data) == {"agents": "skipped_unmanaged"} and foreign.exists()
+    code, data = run_json(capsys, "skill", "install", "--agent", "agents", "--force")
+    assert statuses(data) == {"agents": "updated"} and foreign.read_text(encoding="utf-8") == skill_text()
+
+
+def test_uninstall_keeps_local_edits(capsys, fake_home):
+    run_json(capsys, "skill", "install", "--agent", "claude")
+    edited = fake_home / ".claude/skills/feidee/SKILL.md"
+    edited.write_text("my edits", encoding="utf-8")
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
+    assert statuses(data) == {"claude": "skipped_modified"} and edited.exists()
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude", "--force")
+    assert statuses(data) == {"claude": "removed"} and not edited.exists()
+
+
+def test_auto_refresh_failure_does_not_break_commands(capsys, monkeypatch, fake_home):
+    import feidee_cli.skill as skill_mod
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(skill_mod, "auto_refresh", boom)
+    assert any_command(capsys) == []  # 命令照常返回自己的结果（这里是参数错误）
 
 
 def test_install_single_agent_project_and_custom_dir(capsys, fake_home, tmp_path):
@@ -201,7 +281,7 @@ def test_symlinked_parent_existing_content_is_not_overwritten(capsys, fake_home,
     assert statuses(data) == {"claude": "skipped_symlink"}
     assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == "developer's newer draft"
     code, data = run_json(capsys, "skill", "status", "--agent", "claude")
-    assert data["results"][0]["state"] == "outdated" and "via_symlink" in data["results"][0]
+    assert data["results"][0]["state"] == "unmanaged" and "via_symlink" in data["results"][0]
     code, data = run_json(capsys, "skill", "install", "--agent", "claude", "--force")
     assert statuses(data) == {"claude": "updated"}
     assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == skill_text()
@@ -220,3 +300,14 @@ def test_uninstall_does_not_delete_through_symlinked_parent(capsys, fake_home, t
     code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude", "--force")
     assert statuses(data) == {"claude": "removed"} and not (repo_skills / "feidee").exists()
     assert repo_skills.exists() and (fake_home / ".claude/skills").is_symlink()  # 链接和上级目录本身保留
+
+
+def test_symlinked_parent_feidee_owned_copy_is_maintained(capsys, monkeypatch, fake_home, tmp_path):
+    repo_skills = _link_skills_dir_to_repo(fake_home, tmp_path, existing=None)
+    run_json(capsys, "skill", "install", "--agent", "claude")
+    new_text = upgrade(monkeypatch)
+    events = any_command(capsys)
+    assert [e["event"] for e in events] == ["skill_updated"]
+    assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == new_text
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
+    assert statuses(data) == {"claude": "removed"} and not (repo_skills / "feidee").exists()

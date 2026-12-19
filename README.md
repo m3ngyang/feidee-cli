@@ -255,8 +255,15 @@ feidee skill status                      # 查看各位置是否已安装、是�
 feidee skill uninstall
 ```
 
-- 说明随 CLI 版本发布，升级 feidee 后再运行一次 `feidee skill install` 即可同步更新。
-- 经由符号链接时（skill 目录本身，或 `~/.claude/skills` 这类上级目录是链接，例如指向 dotfiles 或源码仓库）：可以新建，但**不覆盖、不删除已有内容**，需要时加 `--force`。
+- **自动更新**：说明随 CLI 版本发布。升级 feidee 后，第一次运行任意 feidee 命令时，由 `feidee skill install`
+  安装且未被改动的副本会自动更新到新版本（stderr 输出 `skill_updated` 事件）。
+- **保留你的修改**：安装后被改过的副本不会被自动更新或覆盖，只在 stderr 给出提示；`install --force` 才覆盖。
+  不是 feidee 装的副本（如 `npx skills` 装的、手动复制的）同样不动，`--force` 接管。
+  安装记录保存在 `~/.config/feidee-cli/skill-installs.json`。
+- `feidee skill status` 显示每个位置是 `up_to_date`（最新）、`outdated`（旧版本，会自动更新）、`modified`（被修改过）
+  还是 `unmanaged`（不是 feidee 装的），以及安装时的版本。
+- 经由符号链接时（skill 目录本身，或 `~/.claude/skills` 这类上级目录是链接，例如指向 dotfiles 或源码仓库）：可以新建，
+  但不是 feidee 装的已有内容**不覆盖、不删除**，需要时加 `--force`。
 - 先检查所有目标，有任何一个无法安装（例如目标位置是文件）就报错，且不做任何修改。
 - 新开一个 agent 会话后生效。
 

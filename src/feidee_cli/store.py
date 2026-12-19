@@ -120,6 +120,13 @@ class Store:
             for f in cache.iterdir():
                 f.unlink()
 
+    # ---- Agent Skill 安装记录（不随 logout / 清缓存删除） ----
+    def load_skill_installs(self) -> dict[str, Any]:
+        return self._read("skill-installs.json")
+
+    def save_skill_installs(self, data: dict[str, Any]) -> None:
+        self._write("skill-installs.json", data)
+
     # ---- 配置 ----
     def load_config(self) -> dict[str, Any]:
         return self._read("config.json")
