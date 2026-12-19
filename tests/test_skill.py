@@ -581,3 +581,32 @@ def test_foreign_symlinked_skill_file_is_kept(capsys, fake_home, tmp_path):
     code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude", "--force")
     assert statuses(data) == {"claude": "removed"} and not skill_dir.exists()
     assert source.read_text(encoding="utf-8") == "my source copy"  # 只删除链接，原稿不受影响
+
+
+def test_failure_to_save_install_records_is_a_structured_error(capsys, monkeypatch, fake_home):
+    from feidee_cli.store import Store
+
+    def broken_save(self, data):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Store, "save_skill_installs", broken_save)
+    code, out, err = run(capsys, "skill", "install", "--agent", "claude")
+    error = json.loads(err)["error"]
+    assert code == 1 and error["code"] == "ERROR" and "保存安装记录" in error["message"]
+    assert [c["status"] for c in error["details"]["completed"]] == ["installed"]
+    assert (fake_home / ".claude/skills/feidee-cli/SKILL.md").exists()  # skill 本身已装好
+    code, out, err = run(capsys, "skill", "uninstall", "--agent", "claude", "--force")
+    assert code == 1 and "保存安装记录" in json.loads(err)["error"]["message"]
+
+
+def test_auto_refresh_never_downgrades_a_newer_install(capsys, monkeypatch, fake_home):
+    # 例如同时装了新的开发版和旧的发布版：运行旧版不应把 skill 改回旧内容
+    with pytest.MonkeyPatch.context() as mp:
+        newer = upgrade(mp, text="# newer skill\n", version="9.0.0")
+        run_json(capsys, "skill", "install", "--agent", "claude")
+    f = fake_home / ".claude/skills/feidee-cli/SKILL.md"
+    assert f.read_text(encoding="utf-8") == newer
+    upgrade(monkeypatch, text="# older skill\n", version="1.0.0")
+    assert any_command(capsys) == [] and f.read_text(encoding="utf-8") == newer
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")  # 显式安装仍然可以覆盖
+    assert statuses(data) == {"claude": "updated"} and f.read_text(encoding="utf-8") == "# older skill\n"
