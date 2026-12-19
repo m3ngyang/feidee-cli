@@ -33,9 +33,9 @@ def now_cn() -> datetime:
     return datetime.now(CN_TZ)
 
 
-def parse_day(value: str) -> date:
+def parse_day(value: Any) -> date:
     """解析日期：2026-12-19 / 2026.12.19 / 20261219 / today / yesterday / -7（7 天前）。"""
-    v = value.strip().lower()
+    v = str(value).strip().lower()
     today = now_cn().date()
     if v in ("today", "今天"):
         return today
@@ -52,8 +52,8 @@ def parse_day(value: str) -> date:
     raise InvalidArgument(f"无法解析日期: {value}", hint="格式 YYYY-MM-DD，或 today / yesterday / -7")
 
 
-def parse_month(value: str) -> tuple[date, date]:
-    v = value.strip().lower()
+def parse_month(value: Any) -> tuple[date, date]:
+    v = str(value).strip().lower()
     today = now_cn().date()
     if v in ("this", "current", "本月"):
         y, m = today.year, today.month
@@ -65,25 +65,30 @@ def parse_month(value: str) -> tuple[date, date]:
         if not mm:
             raise InvalidArgument(f"无法解析月份: {value}", hint="格式 YYYY-MM，或 this / last")
         y, m = int(mm.group(1)), int(mm.group(2))
+        if not 1 <= m <= 12:
+            raise InvalidArgument(f"月份无效: {value}", hint="格式 YYYY-MM，月份 1-12")
     start = date(y, m, 1)
     end = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
     return start, end
 
 
-def parse_time(value: str | None) -> datetime:
-    """解析记账时间，缺省为当前时间。只给日期时取 12:00。"""
-    if not value:
+def parse_time(value: Any) -> datetime:
+    """解析记账时间，缺省为当前时间。只给日期时取 12:00。非法日期/时间抛 InvalidArgument。"""
+    if value is None or str(value).strip() == "":
         return now_cn().replace(second=0, microsecond=0)
-    v = value.strip()
-    m = re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?", v)
-    if m:
-        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if m.group(4) is None:
-            return datetime(y, mo, d, 12, 0, tzinfo=CN_TZ)
-        return datetime(y, mo, d, int(m.group(4)), int(m.group(5)), int(m.group(6) or 0), tzinfo=CN_TZ)
-    m = re.fullmatch(r"(\d{1,2}):(\d{2})", v)
-    if m:
-        return now_cn().replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    v = str(value).strip()
+    try:
+        m = re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?", v)
+        if m:
+            y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if m.group(4) is None:
+                return datetime(y, mo, d, 12, 0, tzinfo=CN_TZ)
+            return datetime(y, mo, d, int(m.group(4)), int(m.group(5)), int(m.group(6) or 0), tzinfo=CN_TZ)
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", v)
+        if m:
+            return now_cn().replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    except ValueError:
+        raise InvalidArgument(f"时间无效: {value}", hint="格式 'YYYY-MM-DD HH:MM'、YYYY-MM-DD 或 HH:MM") from None
     d = parse_day(v)
     return datetime(d.year, d.month, d.day, 12, 0, tzinfo=CN_TZ)
 
@@ -208,8 +213,9 @@ def tally_update_form(raw: dict[str, Any]) -> dict[str, str]:
     if code == TYPE_CODES["transfer"]:
         form["out_account"] = str(r.get("buyeracountid") or 0)
         form["in_account"] = str(r.get("selleracountid") or 0)
-        ca = r.get("currencyamount")
-        form["price2"] = f"{money(ca if ca is not None else r.get('itemamount')):.2f}"
+        # 新记录的 currencyAmount 为 0，表示没有单独的转入金额（同币种），此时用 itemAmount
+        ca = money(r.get("currencyamount"))
+        form["price2"] = f"{(ca or money(r.get('itemamount'))):.2f}"
     else:
         form["account"] = str(r.get("account") or r.get("buyeracountid") or 0)
     return form

@@ -17,7 +17,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from . import jsonish, parsing
-from .errors import ApiError, AuthRequired, FeideeError, NetworkError
+from .errors import ApiError, AuthRequired, FeideeError, InvalidArgument, NetworkError
 from .store import Store
 
 BASE_URL = "https://www.sui.com"
@@ -30,6 +30,17 @@ USER_AGENT = (
 TRAN_KINDS = {"payout": 1, "transfer": 2, "income": 5}
 
 log = logging.getLogger("feidee")
+
+# 调试日志里不能出现的登录材料（密码摘要、SSO 表单 token、一次性 vccode 等）
+_SECRET_KEYS = re.compile(r"pass|token|ticket|sign|vccode|uid|code|cookie|auth|session|key", re.I)
+# 调用方（--param）不能覆盖的字段：操作选择器、分页、ID 等由 CLI 自己决定
+RESERVED_PARAMS = {"opt", "m", "page", "ids", "id", "transId", "beginDate", "endDate", "token"}
+
+
+def redact(d: Any) -> Any:
+    if not isinstance(d, dict):
+        return d
+    return {k: ("***" if _SECRET_KEYS.search(str(k)) else v) for k, v in d.items()}
 
 
 def sha1_hex(s: str) -> str:
@@ -66,15 +77,17 @@ class FeideeClient:
     def save(self, **extra: Any) -> None:
         self.store.save_session(self.http.cookies, extra or None)
 
-    def _send(self, method: str, url: str, data: dict[str, Any] | None = None, params: dict[str, Any] | None = None) -> requests.Response:
-        log.debug("%s %s params=%s data=%s", method, url, params, data)
+    def _send(self, method: str, url: str, data: dict[str, Any] | None = None, params: dict[str, Any] | None = None,
+              retry: bool | None = None) -> requests.Response:
+        log.debug("%s %s params=%s data=%s", method, urlparse(url)._replace(query="").geturl(), redact(params), redact(data))
         headers: dict[str, str] = {}
         if url.endswith(".rmi"):
             headers["X-Requested-With"] = "XMLHttpRequest"
         if data is not None:
             # 必须声明 UTF-8，否则服务端按 ISO-8859-1 解码表单，中文备注会被存成乱码
             headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-        attempts = 2 if method == "GET" else 1  # 只读请求在连接失败时自动重试一次
+        # 只读请求在连接失败时自动重试一次；写请求（含 POST 的记账/删除）绝不重试，避免重复记账
+        attempts = 2 if (retry if retry is not None else method == "GET") else 1
         for i in range(attempts):
             try:
                 resp = self.http.request(
@@ -118,10 +131,13 @@ class FeideeClient:
         return urlparse(url).netloc.startswith("login.")
 
     def request(self, method: str, path: str, *, data: dict[str, Any] | None = None,
-                params: dict[str, Any] | None = None, _retry: bool = True) -> requests.Response:
+                params: dict[str, Any] | None = None, read_only: bool | None = None, _retry: bool = True) -> requests.Response:
         """请求 www.sui.com。若被重定向到登录中心，尝试一次 SSO 续期，失败则抛 AuthRequired。"""
         url = path if path.startswith("http") else BASE_URL + path
-        resp = self._send(method, url, data=data, params=params)
+        host = urlparse(url).hostname or ""
+        if urlparse(url).scheme != "https" or not (host == "sui.com" or host.endswith(".sui.com")):
+            raise InvalidArgument(f"只允许请求 https://*.sui.com，拒绝: {url}")
+        resp = self._send(method, url, data=data, params=params, retry=read_only)
         if resp.is_redirect:
             loc = urljoin(url, resp.headers.get("Location", ""))
             if self._is_login_url(loc):
@@ -131,7 +147,7 @@ class FeideeClient:
                 if self._is_login_url(final.url) or parsing.looks_like_login_page(final.text):
                     raise AuthRequired()
                 self.save()
-                return self.request(method, path, data=data, params=params, _retry=False)
+                return self.request(method, path, data=data, params=params, read_only=read_only, _retry=False)
             if method == "GET":
                 resp = self._follow(resp)
         if resp.status_code >= 400:
@@ -143,9 +159,9 @@ class FeideeClient:
     def get_html(self, path: str, params: dict[str, Any] | None = None) -> str:
         return self.request("GET", path, params=params).text
 
-    def rmi(self, path: str, data: dict[str, Any]) -> Any:
-        """调用 *.rmi 接口并解析（宽松）JSON。"""
-        resp = self.request("POST", path, data=data)
+    def rmi(self, path: str, data: dict[str, Any], *, read_only: bool = False) -> Any:
+        """调用 *.rmi 接口并解析（宽松）JSON。read_only=True 时网络失败会重试一次。"""
+        resp = self.request("POST", path, data=data, read_only=read_only)
         text = resp.text.strip()
         try:
             parsed = jsonish.loads(text)
@@ -242,7 +258,8 @@ class FeideeClient:
         resp = self._follow(self._send("GET", LOGIN_URL + "/auth.do"))
         if self._is_login_url(resp.url) and parsing.looks_like_login_page(resp.text):
             raise FeideeError("SSO 跳转失败，登录未完成", url=resp.url)
-        self.save(logged_in_at=int(time.time()), server_book_id=None)
+        # 新登录可能是另一个账号：丢弃上一个账号的云账本 token
+        self.save(logged_in_at=int(time.time()), server_book_id=None, cloud_token=None, cloud_token_expires_at=0)
 
     def import_cookies(self, cookie_header: str) -> int:
         n = 0
@@ -252,7 +269,7 @@ class FeideeClient:
             name, value = part.strip().split("=", 1)
             self.http.cookies.set(name.strip(), value.strip(), domain=".sui.com", path="/")
             n += 1
-        self.save(server_book_id=None)
+        self.save(server_book_id=None, cloud_token=None, cloud_token_expires_at=0)
         return n
 
     # ================= 账本 =================
@@ -285,8 +302,12 @@ class FeideeClient:
             "opt": "list2", "page": page, "beginDate": fmt_date(begin), "endDate": fmt_date(end),
             "bids": "0", "cids": "0", "mids": "0", "pids": "0", "sids": "0", "memids": "0",
         }
-        data.update({k: v for k, v in (filters or {}).items() if v not in (None, "")})
-        resp = self.rmi("/tally/new.rmi", data)
+        extra = {k: v for k, v in (filters or {}).items() if v not in (None, "")}
+        bad = sorted(set(extra) & RESERVED_PARAMS)
+        if bad:
+            raise InvalidArgument(f"不能通过 --param 覆盖这些字段: {', '.join(bad)}")
+        data.update(extra)
+        resp = self.rmi("/tally/new.rmi", data, read_only=True)
         if not isinstance(resp, dict):
             raise ApiError("流水接口返回格式异常", body=str(resp)[:300])
         return resp
@@ -315,10 +336,14 @@ class FeideeClient:
     # ================= 报表 =================
 
     def year_sum(self, begin_year: int, end_year: int) -> Any:
-        return self.rmi("/tally/new.rmi", {"opt": "someYearSum", "beginYear": begin_year, "endYear": end_year})
+        return self.rmi("/tally/new.rmi", {"opt": "someYearSum", "beginYear": begin_year, "endYear": end_year}, read_only=True)
 
     def report(self, m: str, **params: Any) -> Any:
-        return self.rmi("/report.rmi", {"m": m, **params})
+        """report.rmi 只有查询（daily / asset / compare），可安全重试。"""
+        bad = sorted(set(params) & {"m"})
+        if bad:
+            raise InvalidArgument(f"不能覆盖字段: {', '.join(bad)}")
+        return self.rmi("/report.rmi", {"m": m, **params}, read_only=True)
 
     # ================= 导出 =================
 

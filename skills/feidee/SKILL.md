@@ -40,7 +40,8 @@ feidee tx get 123456 --date 2026-12-19
 # 修改（只改给出的字段；--date 为该流水原来的日期，用于快速定位）
 feidee tx update 123456 --amount 40 -m "牛肉面加蛋" --date 2026-12-19 --dry-run
 
-# 删除（必须 --yes；删除前先 tx get 确认并征得用户同意）
+# 删除（必须 --yes；删除前先 tx get 确认并征得用户同意；--dry-run 可预览）
+feidee tx delete 123456 --dry-run
 feidee tx delete 123456 --yes
 
 # 报表

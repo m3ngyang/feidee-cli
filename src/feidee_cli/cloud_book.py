@@ -67,12 +67,12 @@ def normalize_cloud_tx(t: dict[str, Any], book_currency: str | None = None) -> d
         account, to_account = _ref(t.get("from_account")), _ref(t.get("to_account"))
         amount = models.money(t.get("from_amount") or t.get("amount"))
         currency = _currency(t.get("from_account"))
-        book_amount = models.money(t.get("from_exchange_amount") or t.get("exchange_amount"))
+        raw_book = t.get("from_exchange_amount", t.get("exchange_amount"))
     else:
         account, to_account = _ref(t.get("account")), None
         amount = models.money(t.get("amount"))
         currency = _currency(t.get("account"))
-        book_amount = models.money(t.get("exchange_amount"))
+        raw_book = t.get("exchange_amount")
     out: dict[str, Any] = {
         "id": str(t.get("id")),
         "type": ttype,
@@ -88,8 +88,9 @@ def normalize_cloud_tx(t: dict[str, Any], book_currency: str | None = None) -> d
         "store": _ref(t.get("merchant")),
         "memo": models.text(t.get("remark")),
     }
-    if book_currency and currency and currency != book_currency and book_amount:
-        out["book_amount"] = book_amount
+    # 外币流水给出本位币金额；0.00 也是有效的折算结果（金额极小），只有字段缺失才算没有折算
+    if book_currency and currency and currency != book_currency and raw_book not in (None, ""):
+        out["book_amount"] = models.money(raw_book)
     if ttype == "transfer":
         to_amount = models.money(t.get("to_amount"))
         to_cur = _currency(t.get("to_account"))
@@ -171,6 +172,7 @@ class CloudBook:
             if not (d.get("paging") or {}).get("has_more") or not rows:
                 return
             offset += len(rows)
+        raise ApiError(f"结果超过 {MAX_PAGES * PAGE_SIZE} 条，未完整读取", hint="缩小日期范围或加筛选条件后重试")
 
     def _ids(self, kind: str, queries: tuple[str, ...]) -> list[str]:
         ids: list[str] = []
@@ -289,6 +291,10 @@ class CloudBook:
         if dry_run:
             return {"dry_run": True, "book_id": self.id, "book_kind": "cloud", "transaction": preview,
                     "request": {"endpoint": endpoint, "body": body}}
+        return self.submit_tx(kind, body, preview)
+
+    def submit_tx(self, kind: str, body: dict[str, Any], preview: dict[str, Any]) -> dict[str, Any]:
+        """提交 build_tx 生成的请求体（不重新解析，汇率等不会再查一次）。"""
         resp = self.api.create_transaction(self.id, TYPE_TO_BT[kind].lower(), body)
         new_id = _created_id(resp)
         out: dict[str, Any] = {"created": True, "book_id": self.id, "book_kind": "cloud", "id": new_id, "transaction": preview}
@@ -339,17 +345,22 @@ class CloudBook:
 
         if kind == "transfer":
             amount_changed = changes.get("amount") is not None
+            to_amount_given = changes.get("to_amount") not in (None, "")
             amount = _parse_amount(changes["amount"]) if amount_changed else models.money(body["from_amount"])
             accounts_changed = "account" in changed or "to_account" in changed
-            if amount_changed or accounts_changed or changes.get("to_amount") is not None:
+            if amount_changed or accounts_changed or to_amount_given:
+                old_to_amount = body["to_amount"]
                 from_cur = self._currency_of(body["from_account"]["id"])
                 to_cur = self._currency_of(body["to_account"]["id"])
                 body["from_amount"] = f"{amount:.2f}"
                 body["to_amount"], _ = self._to_amount(amount, from_cur, to_cur, changes.get("to_amount"))
                 if amount_changed:
                     changed["amount"] = amount
-                if body["to_amount"] != f"{amount:.2f}":
+                # 与原来的转入金额比较（而不是与转出金额比较），显式指定的 --to-amount 总算作修改
+                if to_amount_given or body["to_amount"] != old_to_amount:
                     changed["to_amount"] = float(body["to_amount"])
+        elif changes.get("to_amount") not in (None, ""):
+            raise InvalidArgument("--to-amount 只用于转账")
         elif changes.get("amount") is not None:
             amount = _parse_amount(changes["amount"])
             body["amount"] = f"{amount:.2f}"
@@ -364,7 +375,11 @@ class CloudBook:
         self.api.edit_transaction(self.id, str(tx_id), body)
         return {"updated": True, "book_id": self.id, "id": str(tx_id), "before": before, "changes": changed}
 
-    def delete_tx(self, ids: list[str]) -> dict[str, Any]:
+    def delete_tx(self, ids: list[str], dry_run: bool = False) -> dict[str, Any]:
+        if dry_run:
+            return {"dry_run": True, "book_id": self.id, "book_kind": "cloud", "ids": [str(i) for i in ids],
+                    "request": {"method": "DELETE", "endpoint": "/cab-accounting-ws/v2/account-book/transactions",
+                                "body": {"ids": [str(i) for i in ids]}}}
         resp = self.api.delete_transactions(self.id, [str(i) for i in ids])
         out: dict[str, Any] = {"deleted": len(ids), "requested": len(ids), "ids": [str(i) for i in ids], "book_id": self.id}
         if isinstance(resp, dict) and resp:
@@ -388,7 +403,7 @@ class CloudBook:
             if not (d.get("paging") or {}).get("has_more") or not rows:
                 return out
             offset += len(rows)
-        return out
+        raise ApiError("统计结果分页过多，未完整读取", hint="缩小日期范围后重试")
 
     def report_monthly(self, begin_year: int, end_year: int) -> dict[str, Any]:
         groups = self._groups_all({"query": self._base_query(date(begin_year, 1, 1), date(end_year, 12, 31)),
@@ -461,7 +476,11 @@ class CloudBook:
             rows.append({"date": f"{gid[:4]}-{gid[4:6]}-{gid[6:]}", "inflow": v.get("INBOUND", 0.0),
                          "outflow": v.get("OUTBOUND", 0.0), "day_change": v.get("BOTHBOUND", 0.0)})
         rows.sort(key=lambda r: r["date"])
-        return {"account": {**_brief(acc), "currency": acc.get("currency"), "current_balance": acc.get("balance")},
+        # 余额实时读取（元数据缓存最长 12 小时，记账后会过期）
+        live = next((a for g in self.api.accounts(self.id) for top in g.get("accounts") or []
+                     for a in [top, *(top.get("sub_accounts") or [])] if str(a.get("id")) == acc["id"]), None)
+        balance = models.money(live.get("balance")) if live else None
+        return {"account": {**_brief(acc), "currency": acc.get("currency"), "current_balance": balance},
                 "range": {"from": begin.isoformat(), "to": end.isoformat()}, "days": rows,
                 "totals": {"inflow": round(sum(r["inflow"] for r in rows), 2), "outflow": round(sum(r["outflow"] for r in rows), 2)}}
 

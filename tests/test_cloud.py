@@ -121,8 +121,8 @@ def run(capsys, *args):
     with pytest.raises(SystemExit) as e:
         main(["-b", "云账本", *args])
     out, err = capsys.readouterr()
-    lines = [line for line in err.strip().splitlines()]
-    err_json = json.loads(err) if err.strip().startswith("{\n") else err
+    i = err.rfind('{\n  "error"')  # stderr 里错误 JSON 前面可能有单行的 warning 事件
+    err_json = json.loads(err[i:]) if i >= 0 else err
     return e.value.code, (json.loads(out) if out.strip() else None), err_json
 
 
@@ -389,3 +389,101 @@ def test_write_not_retried_on_network_error(mock, capsys, monkeypatch):
     code, _, err = run(capsys, "tx", "add", "payout", "1", "-c", "早餐", "-a", "钱包")
     assert code == 6 and "tx list" in err["error"]["hint"]
     assert len([c for c in mock.calls if "/transaction/expense" in c.request.url]) == 1
+
+
+# ---------------- review fixes ----------------
+
+def test_cloud_api_rejects_foreign_host(mock, capsys):
+    code, _, err = run(capsys, "api", "--cloud", "https://evil.example.com/steal")
+    assert code == 2 and "yun.feidee.net" in err["error"]["message"]
+    assert not [c for c in mock.calls if "evil.example.com" in c.request.url]
+
+
+def test_classic_books_survive_cloud_auth_failure(capsys):
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as r:
+        r.get(f"{WWW}/report_index.do", body=(FIX / "report_index.html").read_text(), content_type="text/html")
+        r.get(f"{LOGIN}/auth", json={"resCode": "-1", "resMsg": "未登录"})
+        with pytest.raises(SystemExit) as e:
+            main(["books", "list"])
+    out, err = capsys.readouterr()
+    assert e.value.code == 0 and {b["kind"] for b in json.loads(out)} == {"classic"} and "warning" in err
+
+
+def test_zero_book_amount_is_kept():
+    from feidee_cli.cloud_book import _totals, normalize_cloud_tx
+    t = normalize_cloud_tx(tx_row("1", "Expense", "0.01", T1, account={"id": "a", "name": "x", "currency": {"code": "IDR"}})
+                           | {"exchange_amount": "0.00"}, "SGD")
+    assert t["book_amount"] == 0.0
+    assert _totals([t], "SGD")["payout"] == 0.0
+
+
+def test_cloud_to_amount_equal_to_source_counts_as_change(mock, capsys):
+    row = tx_row("500000000000000077", "Transfer", "10.00", T1, to_amount="53.00",
+                 to_account={"id": "800000000000000003", "name": "招行", "currency": CNY})
+    mock.replace(responses.POST, f"{YUN}/cab-query-ws/v2/statistics/transactions", json={"data": [row], "paging": {"has_more": False}})
+    code, out, _ = run(capsys, "tx", "update", "500000000000000077", "--to-amount", "10", "--date", "2026-12-19", "--dry-run")
+    assert code == 0 and out["changes"] == {"to_amount": 10.0}
+    assert out["request"]["body"]["to_amount"] == "10.00" and out["request"]["body"]["from_amount"] == "10.00"
+
+
+def test_batch_submits_prepared_payloads(mock, capsys, tmp_path):
+    mock.get(f"{YUN}/cab-config-ws/v2/account-book/currency-code/convert", json={"rate": "5.3333"})
+    mock.post(f"{YUN}/cab-accounting-ws/v2/account-book/transaction/transfer", json={"id": "1"})
+    f = tmp_path / "b.json"
+    f.write_text(json.dumps([{"type": "transfer", "amount": 10, "account": "DBS", "to_account": "招行"}]))
+    code, out, _ = run(capsys, "tx", "batch", str(f))
+    assert code == 0 and out["created"] == 1
+    assert len([c for c in mock.calls if "/currency-code/convert" in c.request.url]) == 1  # 汇率只查一次
+    assert body_of(last(mock, "POST", "/transaction/transfer"))["to_amount"] == "53.33"
+
+
+def test_batch_preflight_keeps_auth_error_code(capsys, tmp_path):
+    f = tmp_path / "b.json"
+    f.write_text(json.dumps([{"type": "payout", "amount": 1, "category": "早餐", "account": "钱包"}]))
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as r:
+        r.get(f"{WWW}/report_index.do", body=(FIX / "report_index.html").read_text(), content_type="text/html")
+        r.get(f"{LOGIN}/auth", json={"resCode": "0", "object": {"token": "t", "expires": 3600}})
+        r.get(f"{YUN}/cab-service-ws/v2/user/account-books", json={"data": [{"id": BOOK, "name": "云账本", "currency": SGD}],
+                                                                   "paging": {"has_more": False}})
+        r.get(f"{YUN}/cab-config-ws/v2/account-book/categories", status=401, json={"code": 65283})
+        code, _, err = run(capsys, "tx", "batch", str(f))
+    assert code == 3 and err["error"]["code"] == "AUTH_REQUIRED"
+
+
+def test_account_report_uses_live_balance(mock, capsys):
+    run(capsys, "accounts")  # 先把元数据（余额 10.00）缓存下来
+    live = json.loads(json.dumps(ACCOUNTS))
+    live[0]["accounts"][0]["balance"] = "3.50"
+    mock.replace(responses.GET, f"{YUN}/cab-config-ws/v2/account-book/accounts", json={"data": live})
+    mock.post(f"{YUN}/cab-query-ws/v2/statistics/groups", json={"data": [], "paging": {"has_more": False}})
+    code, out, _ = run(capsys, "report", "account", "钱包", "--month", "2026-12")
+    assert code == 0 and out["account"]["current_balance"] == 3.5
+
+
+def test_page_cap_is_an_error(mock, capsys, monkeypatch):
+    monkeypatch.setattr("feidee_cli.cloud_book.MAX_PAGES", 2)
+    mock.replace(responses.POST, f"{YUN}/cab-query-ws/v2/statistics/transactions", json={"data": ROWS, "paging": {"has_more": True}})
+    code, _, err = run(capsys, "tx", "list")
+    assert code == 5 and "未完整读取" in err["error"]["message"]
+
+
+def test_export_rejects_non_xlsx(mock, capsys, tmp_path):
+    mock.post(f"{YUN}/cab-migration-ws/v2/account-book/export", json={"export_id": "1"}, status=201)
+
+    def listing(req):
+        name = body_of(last(mock, "POST", "/account-book/export"))["file_name"]
+        return 200, {}, json.dumps({"list": [{"file_name": name, "status": "EXPORT_SUCCESS",
+                                              "download_url": "https://file.feidee.com/x"}]})
+
+    mock.add_callback(responses.GET, f"{YUN}/cab-migration-ws/v2/account-book/export/list", callback=listing)
+    mock.get("https://file.feidee.com/x", body="<html>login</html>", content_type="text/html")
+    target = tmp_path / "keep.xlsx"
+    target.write_bytes(b"PK\x03\x04previous")
+    code, _, err = run(capsys, "export", "--month", "2026-12", "--out", str(target))
+    assert code == 5 and target.read_bytes() == b"PK\x03\x04previous"  # 原文件未被覆盖
+
+
+def test_cloud_delete_dry_run(mock, capsys):
+    code, out, _ = run(capsys, "tx", "delete", "500000000000000001", "--dry-run")
+    assert code == 0 and out["dry_run"] is True and out["book_kind"] == "cloud"
+    assert not [c for c in mock.calls if c.request.method == "DELETE"]

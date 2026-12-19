@@ -21,7 +21,9 @@ from typing import Any
 
 import requests
 
-from .errors import ApiError, AuthRequired, NetworkError
+from urllib.parse import urlparse
+
+from .errors import ApiError, AuthRequired, InvalidArgument, NetworkError
 
 API_URL = "https://yun.feidee.net"
 AUTH_URL = "https://login.sui.com/auth"
@@ -92,6 +94,10 @@ class CloudClient:
 
     def call(self, method: str, path: str, *, book: str | None = None, params: dict[str, Any] | None = None,
              body: Any = None, _retry: bool = True) -> Any:
+        url = path if path.startswith("http") else API_URL + (path if path.startswith("/") else "/" + path)
+        # Bearer token 只能发给云账本接口本身，拒绝其他主机（例如 `feidee api --cloud https://evil/...`）
+        if url != API_URL and not url.startswith(API_URL + "/"):
+            raise InvalidArgument(f"只允许请求 {API_URL}，拒绝: {url}")
         headers = {
             "Authorization": f"Bearer {self.token()}",
             "Device": self._device(),
@@ -106,7 +112,6 @@ class CloudClient:
         if body is not None:
             headers["Content-Type"] = "application/json;charset=UTF-8"
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        url = path if path.startswith("http") else API_URL + path
         log.debug("%s %s book=%s params=%s body=%s", method, url, book, params, body)
         # 只读请求（GET 与统计查询）在连接失败时自动重试一次；写请求不重试，避免重复记账
         read_only = method == "GET" or "/cab-query-ws/" in path
@@ -212,12 +217,18 @@ class CloudClient:
         return self.call("GET", "/cab-migration-ws/v2/account-book/export/list", book=book, params={"page_num": page, "page_size": size})
 
     def download(self, url: str, attempts: int = 4) -> bytes:
-        """下载导出文件。文件走 CDN（file.feidee.com），偶发 DNS/连接失败，按指数退避重试。"""
+        """下载导出的 .xlsx。文件走 CDN（file.feidee.com），偶发 DNS/连接失败，按指数退避重试。
+        不带任何认证头；只接受真正的 xlsx（zip）内容，避免把错误页当成导出文件保存。"""
+        if urlparse(url).scheme != "https":
+            raise ApiError(f"导出下载地址不是 https: {url}")
         last: Exception | None = None
         for i in range(attempts):
             try:
                 resp = self.http.get(url, timeout=60)
                 if resp.status_code < 400:
+                    if not resp.content.startswith(b"PK\x03\x04"):
+                        raise ApiError("下载到的不是 xlsx 文件", content_type=resp.headers.get("Content-Type"),
+                                       body=resp.text[:200])
                     return resp.content
                 last = ApiError(f"HTTP {resp.status_code}")
                 if resp.status_code < 500:

@@ -168,3 +168,48 @@ def test_memo_html_unescaped_on_read_and_update():
     assert models.normalize_tally(raw)["memo"] == "a&b <x>"
     assert models.normalize_tally(raw)["category"]["name"] == "R&D"
     assert models.tally_update_form(raw)["memo"] == "a&b <x>"
+
+
+# ---------- review fixes ----------
+
+@pytest.mark.parametrize("bad", ["25:00", "2026-02-30 10:00", "2026-12-19 24:61"])
+def test_parse_time_invalid_is_structured(bad):
+    with pytest.raises(InvalidArgument):
+        models.parse_time(bad)
+
+
+def test_parse_month_and_types():
+    with pytest.raises(InvalidArgument):
+        models.parse_month("2026-13")
+    assert models.parse_time(20261219).date() == date(2026, 12, 19)  # 非字符串（批量 JSON 里的数字）也能处理
+
+
+def test_transfer_edit_keeps_receiving_amount_when_currency_amount_zero():
+    raw = {"sId": "1", "tranType": 2, "itemAmount": 50, "currencyAmount": 0, "buyerAcountId": 1, "sellerAcountId": 2,
+           "date": {"time": 1797652800000}}
+    assert models.tally_update_form(raw)["price2"] == "50.00"
+
+
+def test_amount_must_be_finite_and_bounded():
+    from feidee_cli.app import _parse_amount
+    for bad in ("inf", "nan", "1e10", "-1", "0"):
+        with pytest.raises(InvalidArgument):
+            _parse_amount(bad)
+    assert _parse_amount("12.5") == 12.5
+
+
+def test_redact_login_material():
+    from feidee_cli.client import redact
+    assert redact({"email": "a", "password": "x", "uid": "u", "vccode": "v", "token": "t", "opt": "list2"}) == \
+        {"email": "a", "password": "***", "uid": "***", "vccode": "***", "token": "***", "opt": "list2"}
+
+
+def test_store_writes_leave_no_temp_files(tmp_path):
+    from feidee_cli.store import Store
+    st = Store(tmp_path)
+    for i in range(3):
+        st.cache_set("k", {"i": i})
+        st.update_session(x=i)
+    assert st.cache_get("k", 60) == {"i": 2} and st.load_session()["x"] == 2
+    assert not [p for p in tmp_path.rglob("*") if p.name.endswith(".tmp")]
+    assert oct((tmp_path / "session.json").stat().st_mode & 0o777) == "0o600"

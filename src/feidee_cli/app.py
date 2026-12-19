@@ -9,6 +9,7 @@ App 根据当前选中账本的类型把操作分派给对应实现，输出结�
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 from datetime import date, timedelta
@@ -40,9 +41,9 @@ class App:
         self.book_query: str | None = book or os.environ.get("FEIDEE_BOOK") or (str(cfg["book_id"]) if cfg.get("book_id") else None)
         self._book_id: int | None = None
         self._meta: dict[str, Any] | None = None
-        self._write_checked = False
         self._selected: Any = _UNSET
         self._cloud_book: CloudBook | None = None
+        self._book_errors: list[FeideeError] = []
 
     # ================= 账本 =================
 
@@ -59,8 +60,6 @@ class App:
             current = next((b["id"] for b in classic if b.get("current")), None)
             if current:
                 self.store.update_session(server_book_id=current)
-        except AuthRequired:
-            raise
         except FeideeError as e:
             errors.append(e)
             output.event("warning", message=f"经典账本列表获取失败: {e.message}")
@@ -68,22 +67,30 @@ class App:
             for b in self.cloud.list_books():
                 cloud.append({"id": str(b["id"]), "name": models.text(b.get("name")), "kind": "cloud", "current": False,
                               "currency": (b.get("currency") or {}).get("code")})
-        except AuthRequired:
-            raise
         except FeideeError as e:
             errors.append(e)
             output.event("warning", message=f"神象云账本列表获取失败: {e.message}")
+        self._book_errors = errors
         if not classic and not cloud and errors:
-            raise errors[0]
+            # 两类都失败：优先报告需要重新登录，其次是网络/接口错误
+            raise next((e for e in errors if isinstance(e, AuthRequired)), errors[0])
         books = classic + cloud
-        self.store.cache_set(BOOKS_CACHE, books)
+        if not errors:  # 只缓存完整结果，避免某一类暂时失败后被缓存隐藏 6 小时
+            self.store.cache_set(BOOKS_CACHE, books)
         return books
 
     def resolve_book(self, query: str) -> dict[str, Any]:
         try:
             return resolve("book", query, self.books())
         except NotFound:
+            pass
+        try:
             return resolve("book", query, self.books(refresh=True))
+        except NotFound:
+            # 账本列表不完整（某一类拉取失败）时，报告真正的原因（如需要重新登录），而不是「找不到账本」
+            if self._book_errors:
+                raise next((e for e in self._book_errors if isinstance(e, AuthRequired)), self._book_errors[0]) from None
+            raise
 
     def selected_book(self) -> dict[str, Any] | None:
         """--book / FEIDEE_BOOK / 默认账本解析出的账本；都没设置时为 None（使用经典网页版的当前账本）。"""
@@ -100,34 +107,29 @@ class App:
         return None
 
     def ensure_book(self, for_write: bool = False) -> int | str | None:
-        """确保服务端会话处于目标账本；返回账本 ID（未指定账本时返回服务端当前账本，可能为 None）。
+        """确保服务端会话处于目标账本并返回账本 ID。
 
-        写操作前（for_write）会显式再切换一次账本：当前账本是服务端会话状态，
-        本地记录万一与之不一致，记账会落到错误的账本里，多一次请求换取确定性。
+        经典账本的「当前账本」是服务端会话状态，可能被其他进程改掉，不能信任本地记录。
+        因此选定了经典账本时，每个进程在拉元数据、查询或写入之前都显式切换一次（多一次请求换取确定性）。
+        未选定账本时读操作沿用服务端当前账本；写操作（for_write）会先确认当前账本并锁定。
         """
         cb = self.cloud_book()
         if cb:
             return cb.id  # 云账本通过请求头指定账本，无需切换
-        if for_write and not self._write_checked:
-            self._write_checked = True
-            book_id = self.ensure_book()
-            if book_id is None:
-                book_id = next((b["id"] for b in self.books(refresh=True) if b.get("current")), None)
+        if self._book_id is not None:
+            return self._book_id
+        book = self.selected_book()
+        if book:
+            self.client.switch_book(book["id"])
+            self._book_id = book["id"]
+            return self._book_id
+        if for_write:
+            book_id = next((b["id"] for b in self.books(refresh=True) if b.get("kind", "classic") == "classic" and b.get("current")), None)
             if book_id is not None:
                 self.client.switch_book(book_id)
             self._book_id = book_id
             return book_id
-        if self._book_id is not None:
-            return self._book_id
-        server_book = self.store.load_session().get("server_book_id")
-        book = self.selected_book()
-        if book:
-            if server_book != book["id"]:
-                self.client.switch_book(book["id"])
-            self._book_id = book["id"]
-        else:
-            self._book_id = server_book
-        return self._book_id
+        return self.store.load_session().get("server_book_id")
 
     def use_book(self, query: str) -> dict[str, Any]:
         book = self.resolve_book(query)
@@ -190,7 +192,9 @@ class App:
     def iter_raw(self, begin: date, end: date, filters: dict[str, Any] | None = None):
         """逐页拉取原始流水，yield (page_info, raw_tally)。"""
         page, page_count = 1, 1
-        while page <= page_count and page <= MAX_PAGES:
+        while page <= page_count:
+            if page > MAX_PAGES:
+                raise ApiError(f"结果超过 {MAX_PAGES} 页，未完整读取", hint="缩小日期范围或加筛选条件后重试")
             data = self.client.list_tallies_page(begin, end, page, filters)
             info = models.lower_keys(data)
             page_count = int(info.get("pagecount") or 1)
@@ -330,12 +334,21 @@ class App:
         cb = self.cloud_book()
         if cb:
             return cb.add_tx(spec, dry_run=dry_run)
-        self.ensure_book()
-        kind, form, preview = self.build_tx(spec)  # 先校验，校验失败不产生任何写请求
+        # 先锁定目标账本，再解析科目/账户（元数据必须来自同一个账本）
+        self.ensure_book(for_write=not dry_run)
+        kind, form, preview = self.build_tx(spec)
         if dry_run:
             return {"dry_run": True, "book_id": self._book_id, "book_kind": "classic", "transaction": preview,
                     "request": {"endpoint": f"/tally/{kind}.rmi", "form": form}}
+        return self.submit_tx(kind, form, preview)
+
+    def submit_tx(self, kind: str, payload: dict[str, Any], preview: dict[str, Any]) -> dict[str, Any]:
+        """提交一笔已由 build_tx 解析好的记账（批量记账用它提交预检时生成的同一份请求）。"""
+        cb = self.cloud_book()
+        if cb:
+            return cb.submit_tx(kind, payload, preview)
         self.ensure_book(for_write=True)
+        form = payload
         text, parsed = self.client.create_tally(kind, form)
         _raise_for_tally_result(parsed, text, form)
         new_ids = _created_ids(parsed, text)
@@ -408,12 +421,15 @@ class App:
             raise ApiError("修改接口未返回成功标志", body=text[:500], request=form)
         return {"updated": True, "id": tx_id, "before": before, "changes": changed}
 
-    def delete_tx(self, ids: list[int | str]) -> dict[str, Any]:
+    def delete_tx(self, ids: list[int | str], dry_run: bool = False) -> dict[str, Any]:
         cb = self.cloud_book()
         if cb:
-            return cb.delete_tx([str(i) for i in ids])
+            return cb.delete_tx([str(i) for i in ids], dry_run=dry_run)
         ids = [_classic_id(i) for i in ids]
-        self.ensure_book(for_write=True)
+        self.ensure_book(for_write=not dry_run)
+        if dry_run:
+            return {"dry_run": True, "book_id": self.ensure_book(), "book_kind": "classic", "ids": ids,
+                    "request": {"endpoint": "/tally/new.rmi", "form": {"opt": "batchDel", "ids": ",".join(map(str, ids))}}}
         resp = self.client.delete_tallies(ids)
         result = resp.get("result") if isinstance(resp, dict) else None
         if isinstance(resp, dict) and resp.get("id") == -999:
@@ -468,7 +484,9 @@ class App:
         acc = self.lookup("account", account)
         rows: list[dict[str, Any]] = []
         page, pages = 1, 1
-        while page <= pages and page <= 100:
+        while page <= pages:
+            if page > 100:
+                raise ApiError("对账结果超过 100 页，未完整读取", hint="缩小日期范围后重试")
             raw = self.client.report("compare", cardId=acc["id"], beginDate=begin.strftime("%Y.%m.%d"),
                                      endDate=end.strftime("%Y.%m.%d"), page=page)
             r = models.lower_keys(raw) if isinstance(raw, dict) else {}
@@ -519,6 +537,10 @@ def _parse_amount(v: Any) -> float:
         amount = float(str(v).replace(",", "").replace("¥", "").strip())
     except (TypeError, ValueError):
         raise InvalidArgument(f"金额无效: {v}") from None
+    if not math.isfinite(amount):
+        raise InvalidArgument(f"金额无效: {v}")
+    if amount >= 1e10:  # 网页端同样限制金额 < 9999999999
+        raise InvalidArgument(f"金额过大: {v}")
     if amount <= 0:
         raise InvalidArgument("金额必须大于 0（收支方向由 type 决定）")
     if round(amount, 2) != amount:

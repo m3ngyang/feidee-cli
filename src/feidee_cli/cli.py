@@ -18,7 +18,7 @@ import click
 
 from . import __version__, models, output
 from .app import App, date_range, parse_kv
-from .errors import FeideeError, InvalidArgument
+from .errors import Ambiguous, FeideeError, InvalidArgument, NotFound
 
 CTX = {"help_option_names": ["-h", "--help"], "max_content_width": 100}
 
@@ -65,6 +65,8 @@ def cli(ctx: click.Context, book: str | None, fmt: str, verbose: bool) -> None:
     """
     if verbose:
         logging.basicConfig(level=logging.DEBUG, stream=sys.stderr, format="%(name)s: %(message)s")
+        # urllib3 会把完整 URL（含登录参数）打到 DEBUG 日志里；我们自己的日志已脱敏
+        logging.getLogger("urllib3").setLevel(logging.WARNING)
     ctx.obj = State(book, fmt)
 
 
@@ -287,8 +289,8 @@ def tx() -> None:
     """流水（记账记录）：查询、记一笔、批量记账、修改、删除。"""
 
 
-TX_COLUMNS = [("id", "ID"), ("time", "时间"), ("type_name", "类型"), ("amount", "金额"), ("category", "科目"),
-              ("account", "账户"), ("to_account", "转入"), ("memo", "备注")]
+TX_COLUMNS = [("id", "ID"), ("time", "时间"), ("type_name", "类型"), ("amount", "金额"), ("currency", "币种"),
+              ("category", "科目"), ("account", "账户"), ("to_account", "转入"), ("memo", "备注")]
 
 
 @tx.command("list", context_settings=CTX)
@@ -381,22 +383,24 @@ def tx_batch(state: State, file, dry_run: bool) -> None:
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         raise InvalidArgument("输入应为对象数组或每行一个对象")
     app = state.app
-    app.ensure_book()
-    previews, errors = [], []
+    app.ensure_book(for_write=not dry_run)  # 先锁定账本，再解析每条记录
+    prepared, errors = [], []
     for i, spec in enumerate(items):
         try:
-            previews.append(app.build_tx(spec)[2])
-        except FeideeError as e:
+            prepared.append(app.build_tx(spec))
+        except (InvalidArgument, NotFound, Ambiguous) as e:
+            # 只收集记录本身的问题；登录失效、网络错误等原样抛出，保留其错误码
             errors.append({"index": i, **e.to_dict()})
     if errors:
         raise InvalidArgument(f"{len(errors)} 条记录校验失败，未提交任何记录", errors=errors)
     if dry_run:
-        output.emit_json({"dry_run": True, "count": len(previews), "transactions": previews})
+        output.emit_json({"dry_run": True, "count": len(prepared), "transactions": [p[2] for p in prepared]})
         return
     results = []
-    for i, spec in enumerate(items):
+    for i, (kind, payload, preview) in enumerate(prepared):
         try:
-            r = app.add_tx(spec)
+            # 提交预检时生成的同一份请求，不重新解析（例如跨币种转账不会再查一次汇率）
+            r = app.submit_tx(kind, payload, preview)
             results.append({"index": i, "id": r["id"], "transaction": r["transaction"]})
         except FeideeError as e:
             raise type(e)(f"第 {i} 条提交失败: {e.message}", hint="此前的条目已成功提交，见 details.created", created=results) from e
@@ -423,13 +427,14 @@ def tx_update(state: State, tx_id, amount, category, account, to_account, to_amo
 
 @tx.command("delete", context_settings=CTX)
 @click.argument("tx_ids", nargs=-1, required=True)
-@click.option("--yes", is_flag=True, help="确认删除（必填，防误删）")
+@click.option("--yes", is_flag=True, help="确认删除（真正删除时必填，防误删）")
+@click.option("--dry-run", is_flag=True, help="只显示将删除的账本和 ID，不发送删除请求")
 @pass_state
-def tx_delete(state: State, tx_ids: tuple[str, ...], yes: bool) -> None:
+def tx_delete(state: State, tx_ids: tuple[str, ...], yes: bool, dry_run: bool) -> None:
     """删除流水（可多个 ID）。删除后无法通过本工具恢复。"""
-    if not yes:
-        raise InvalidArgument("删除需要 --yes 确认", hint="先用 `feidee tx get ID` 确认是要删除的记录")
-    output.emit_json(state.app.delete_tx(list(tx_ids)))
+    if not yes and not dry_run:
+        raise InvalidArgument("删除需要 --yes 确认", hint="先用 `feidee tx get ID` 或 `--dry-run` 确认是要删除的记录")
+    output.emit_json(state.app.delete_tx(list(tx_ids), dry_run=dry_run))
 
 
 # ======================= 报表 =======================

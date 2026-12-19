@@ -4,7 +4,7 @@
 
 - 默认输出 JSON，错误也是结构化 JSON + 稳定的退出码；
 - 用名称而不是 ID 操作（`-c 晚餐 -a 招商银行`），解析不到或有歧义时返回候选，不会瞎猜；
-- 所有写操作支持 `--dry-run` 预演，删除必须 `--yes`；
+- 所有写操作（含删除）支持 `--dry-run` 预演，真正删除必须 `--yes`；
 - 随手记 App 扫码登录，CLI 不需要也不保存你的密码；
 - 同时支持**经典账本**和**神象云账本**，命令完全一样，按所选账本自动走对应接口。
 
@@ -73,6 +73,7 @@ feidee tx list --month this -o table
 feidee tx list --from 2026-01-01 --to 2026-06-30 --type payout -c 日常饮食 -k 外卖 --limit 20
 feidee tx get 1234567890123456 --date 2026-12-12
 feidee tx update 1234567890123456 --amount 40 -m 加了个蛋 --date 2026-12-12
+feidee tx delete 1234567890123456 --dry-run   # 预览将删除的账本和 ID
 feidee tx delete 1234567890123456 --yes
 
 # 报表
@@ -91,6 +92,12 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 ```
 
 `-o table` 输出给人看的表格；`-b/--book` 和 `-o` 写在子命令前后都可以。
+
+`api` 只会把登录凭据发给随手记自己的接口：经典接口限定 `https://*.sui.com`，`--cloud` 限定 `https://yun.feidee.net`。
+`--param` 不能覆盖 CLI 自己决定的字段（如 `opt`、`page`、`ids`），避免把查询变成写操作。
+
+经典账本的「当前账本」是服务端会话状态，可能被其他进程改掉，所以指定了经典账本时，每条命令在读取元数据、
+查询或写入前都会先切换一次。不要同时在不同的经典账本上并发运行命令（神象云账本没有这个限制）。
 
 ### 日期与时间
 
@@ -114,6 +121,8 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 | `NOT_FOUND` / `AMBIGUOUS` | 4 | 名称解析失败，`details.candidates` 给出候选 |
 | `API_ERROR` | 5 | 随手记接口返回异常，`details.body` 为原始响应 |
 | `NETWORK_ERROR` | 6 | 连不上随手记（DNS / 连接 / 超时），可稍后重试；只读请求已自动重试过一次，写请求不自动重试 |
+
+结果超过分页上限（经典约 1 万条、神象云 2 万条）时会报 `API_ERROR`「未完整读取」，而不是返回不完整的数据。
 | `ERROR` | 1 | 其他错误 |
 
 流水对象（经典账本）：

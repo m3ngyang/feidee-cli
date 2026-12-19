@@ -83,14 +83,14 @@ def test_add_transfer(mock, switch, capsys):
     assert form["out_account"] == "12" and form["in_account"] == "13"
 
 
-def test_add_ambiguous_category(mock, capsys):
+def test_add_ambiguous_category(mock, switch, capsys):
     code, out, err = run(capsys, "tx", "add", "payout", "5", "-c", "其他", "-a", "现金")
     assert code == 4 and out is None
     assert err["error"]["code"] == "AMBIGUOUS"
     assert {c["parent_name"] for c in err["error"]["details"]["candidates"]} == {"行车交通", "其他杂项"}
 
 
-def test_add_validation(mock, capsys):
+def test_add_validation(mock, switch, capsys):
     code, _, err = run(capsys, "tx", "add", "payout", "0", "-c", "早午晚餐", "-a", "现金")
     assert code == 2 and err["error"]["code"] == "INVALID_ARGUMENT"
     code, _, err = run(capsys, "tx", "add", "payout", "1.234", "-c", "早午晚餐", "-a", "现金")
@@ -139,7 +139,7 @@ def test_delete_requires_yes(mock, switch, capsys):
     assert form_of(mock.calls[-1]) == {"opt": "batchDel", "ids": "5001,5002"}
 
 
-def test_batch_validates_before_submitting(mock, capsys, monkeypatch, tmp_path):
+def test_batch_validates_before_submitting(mock, switch, capsys, monkeypatch, tmp_path):
     f = tmp_path / "items.jsonl"
     f.write_text('{"type":"payout","amount":12,"category":"早午晚餐","account":"现金"}\n'
                  '{"type":"payout","amount":3,"category":"不存在","account":"现金"}\n')
@@ -193,3 +193,65 @@ def test_common_options_after_subcommand(mock, capsys):
         main(["accounts", "-o", "table"])
     out, _ = capsys.readouterr()
     assert e.value.code == 0 and "招商银行" in out and out.startswith("ID")
+
+
+# ---------------- review fixes ----------------
+
+def test_param_cannot_override_operation(mock, capsys):
+    code, _, err = run(capsys, "tx", "list", "--param", "opt=batchDel", "--param", "ids=1,2")
+    assert code == 2 and "opt" in err["error"]["message"]
+    assert not [c for c in mock.calls if "/tally/new.rmi" in c.request.url]
+
+
+def test_classic_api_rejects_foreign_host(mock, capsys):
+    code, _, err = run(capsys, "api", "-X", "GET", "https://evil.example.com/x")
+    assert code == 2 and not [c for c in mock.calls if "evil.example.com" in c.request.url]
+
+
+def test_selected_classic_book_switches_before_metadata(mock, switch, capsys, home):
+    (home / "config.json").write_text(json.dumps({"book_id": 1002, "book_name": "装修账本"}))
+    (home / "session.json").write_text(json.dumps({"server_book_id": 1002, "cookies": []}))  # 本地记录可能已过期
+    mock.post(f"{WWW}/tally/payout.rmi", body="{id:{id:1},result:'ok'}")
+    code, out, _ = run(capsys, "tx", "add", "payout", "1", "-c", "早午晚餐", "-a", "现金")
+    assert code == 0
+    urls = [c.request.url for c in mock.calls]
+    i_switch = next(i for i, u in enumerate(urls) if "switchId=1002" in u)
+    i_meta = next(i for i, u in enumerate(urls) if u.endswith("/tally/new.do"))
+    assert i_switch < i_meta  # 先切换到目标账本，再解析科目/账户
+
+
+def test_classic_read_rmi_retries_but_write_does_not(mock, switch, capsys):
+    import requests as rq
+    mock.post(f"{WWW}/tally/new.rmi", body=rq.ConnectionError("blip"))
+    mock.post(f"{WWW}/tally/new.rmi", body=(FIX / "tally_list.json").read_text())
+    code, out, _ = run(capsys, "tx", "list", "--month", "2026-12")
+    assert code == 0 and out["count"] == 4
+    mock.post(f"{WWW}/tally/payout.rmi", body=rq.ConnectionError("reset"))
+    code, _, err = run(capsys, "tx", "add", "payout", "1", "-c", "早午晚餐", "-a", "现金")
+    assert code == 6 and len([c for c in mock.calls if "/tally/payout.rmi" in c.request.url]) == 1
+
+
+def test_delete_dry_run_sends_nothing(mock, capsys):
+    code, out, _ = run(capsys, "tx", "delete", "5001", "--dry-run")
+    assert code == 0 and out["dry_run"] is True and out["ids"] == [5001]
+    assert not [c for c in mock.calls if c.request.method == "POST"]
+
+
+def test_table_has_currency_column(mock, capsys):
+    mock.post(f"{WWW}/tally/new.rmi", body=(FIX / "tally_list.json").read_text())
+    with pytest.raises(SystemExit):
+        main(["tx", "list", "--month", "2026-12", "-o", "table"])
+    assert "币种" in capsys.readouterr()[0].splitlines()[0]
+
+
+def test_relogin_clears_cloud_token(home):
+    from feidee_cli.client import FeideeClient
+    from feidee_cli.store import Store
+    st = Store(home)
+    st.update_session(cloud_token="old-account-token", cloud_token_expires_at=9999999999)
+    with responses.RequestsMock() as r:
+        r.get(f"{LOGIN}/auth.do", status=302, headers={"Location": f"{WWW}/"})
+        r.get(f"{WWW}/", body="<html>home</html>", content_type="text/html")
+        FeideeClient(st)._complete_sso()
+    sess = st.load_session()
+    assert sess["cloud_token"] is None and sess["cloud_token_expires_at"] == 0
