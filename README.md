@@ -232,14 +232,41 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 
 ## 给 Agent 用
 
-[`skills/feidee/SKILL.md`](https://github.com/m3ngyang/feidee-cli/blob/main/skills/feidee/SKILL.md) 是写给 Agent 的使用说明（流程、常用命令、错误处理）。
-在 Claude Code 中安装为个人 skill：
+feidee 自带一份给 AI Agent 的使用说明（[Agent Skill](https://agentskills.io)，原稿在
+[`skills/feidee/SKILL.md`](https://github.com/m3ngyang/feidee-cli/blob/main/skills/feidee/SKILL.md)）：
+流程、常用命令、错误处理。装好 feidee 后一条命令即可安装：
 
 ```bash
-mkdir -p ~/.claude/skills && ln -s "$PWD/skills/feidee" ~/.claude/skills/feidee
+feidee skill install
 ```
 
-其他 Agent 框架可以把该文件内容放进系统提示，或直接让 Agent 读 `feidee --help`。
+默认装到两个位置，覆盖绝大多数 agent：
+
+| 位置 | 读取它的 agent |
+|---|---|
+| `~/.claude/skills/feidee/` | Claude Code |
+| `~/.agents/skills/feidee/` | Agent Skills 通用目录：Codex、Cursor、Gemini CLI、GitHub Copilot、OpenCode 等 |
+
+```bash
+feidee skill install --agent claude      # 只装 Claude Code（--agent agents 只装通用目录）
+feidee skill install --project           # 装到当前项目的 .claude/skills/ 和 .agents/skills/
+feidee skill install --dir ~/my-skills   # 装到其他 agent 的 skills 目录
+feidee skill status                      # 查看各位置是否已安装、是否与当前版本一致
+feidee skill uninstall
+```
+
+- 说明随 CLI 版本发布，升级 feidee 后再运行一次 `feidee skill install` 即可同步更新。
+- 目标是符号链接时（例如链接到源码仓库）默认跳过，不会改写链接指向的文件；`--force` 替换为独立副本。
+- 新开一个 agent 会话后生效。
+
+也可以不装 feidee，直接用 [`npx skills`](https://github.com/vercel-labs/skills) 从 GitHub 安装到任意支持 skill 的 agent
+（需要 Node.js，装的是 GitHub 上最新的说明）：
+
+```bash
+npx skills add m3ngyang/feidee-cli -g
+```
+
+不支持 skill 的 agent：`feidee skill show` 会打印 SKILL.md 原文，可以放进它的系统提示词或项目的 `AGENTS.md`。
 
 ## 设计
 
@@ -249,11 +276,12 @@ app.py        业务层：账本选择与分派、元数据缓存、名称解析
 cloud_book.py 神象云账本的元数据、流水增删改查、报表、导出（输出与经典账本同结构）
 cloud.py      神象云 HTTP：token 换取与刷新、请求签名
 client.py     经典账本 HTTP：登录（扫码/密码/SSO 续期）、网页版接口调用、错误识别
-parsing.py   HTML 解析：账本、科目/账户/商家/成员/项目、导出链接
-models.py    把原始数据整理成稳定的 JSON 结构；日期时间处理
-resolver.py  名称 → ID（精确匹配、一级/二级、歧义与候选）
-jsonish.py   解析随手记返回的 JS 字面量（如 {result:'ok'}）
-store.py     ~/.config/feidee-cli 下的会话、配置、缓存
+parsing.py    HTML 解析：账本、科目/账户/商家/成员/项目、导出链接
+models.py     把原始数据整理成稳定的 JSON 结构；日期时间处理
+resolver.py   名称 → ID（精确匹配、一级/二级、歧义与候选）
+jsonish.py    解析随手记返回的 JS 字面量（如 {result:'ok'}）
+store.py      ~/.config/feidee-cli 下的会话、配置、缓存
+skill.py      安装随包发布的 Agent Skill（feidee skill install / status / uninstall）
 ```
 
 ### 经典账本接口
@@ -308,6 +336,7 @@ make test                    # 离线测试，用 responses 模拟 sui.com / yun
 make lint                    # black --check（行宽 120，见 pyproject.toml）
 make format                  # black 格式化
 make build                   # 打包 sdist + wheel 到 dist/ 并 twine check
+make sync-skill              # 修改 skills/feidee/SKILL.md 后，同步到随包发布的副本
 pre-commit install           # 可选：提交前自动跑 black
 feidee -v tx list            # -v 打印 HTTP 调试日志（已脱敏）
 ```
