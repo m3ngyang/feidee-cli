@@ -382,6 +382,16 @@ def tx_batch(state: State, file, dry_run: bool) -> None:
         raise InvalidArgument(f"JSON 解析失败: {e}") from None
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         raise InvalidArgument("输入应为对象数组或每行一个对象")
+    from .app import prevalidate_tx
+
+    static_errors = []
+    for i, spec in enumerate(items):
+        try:
+            prevalidate_tx(spec)
+        except InvalidArgument as e:
+            static_errors.append({"index": i, **e.to_dict()})
+    if static_errors:
+        raise InvalidArgument(f"{len(static_errors)} 条记录校验失败，未提交任何记录", errors=static_errors)
     app = state.app
     app.ensure_book(for_write=not dry_run)  # 先锁定账本，再解析每条记录
     prepared, errors = [], []

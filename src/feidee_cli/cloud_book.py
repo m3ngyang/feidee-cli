@@ -67,7 +67,9 @@ def normalize_cloud_tx(t: dict[str, Any], book_currency: str | None = None) -> d
         account, to_account = _ref(t.get("from_account")), _ref(t.get("to_account"))
         amount = models.money(t.get("from_amount") or t.get("amount"))
         currency = _currency(t.get("from_account"))
-        raw_book = t.get("from_exchange_amount", t.get("exchange_amount"))
+        raw_book = t.get("from_exchange_amount")
+        if raw_book in (None, ""):  # 字段缺失或为空时回退；显式的 0.00 保留
+            raw_book = t.get("exchange_amount")
     else:
         account, to_account = _ref(t.get("account")), None
         amount = models.money(t.get("amount"))

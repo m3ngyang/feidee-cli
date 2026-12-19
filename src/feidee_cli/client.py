@@ -134,8 +134,12 @@ class FeideeClient:
                 params: dict[str, Any] | None = None, read_only: bool | None = None, _retry: bool = True) -> requests.Response:
         """请求 www.sui.com。若被重定向到登录中心，尝试一次 SSO 续期，失败则抛 AuthRequired。"""
         url = path if path.startswith("http") else BASE_URL + path
-        host = urlparse(url).hostname or ""
-        if urlparse(url).scheme != "https" or not (host == "sui.com" or host.endswith(".sui.com")):
+        try:
+            parts = urlparse(url)
+            host = parts.hostname or ""
+        except ValueError:
+            raise InvalidArgument(f"URL 无效: {url}") from None
+        if parts.scheme != "https" or not (host == "sui.com" or host.endswith(".sui.com")):
             raise InvalidArgument(f"只允许请求 https://*.sui.com，拒绝: {url}")
         resp = self._send(method, url, data=data, params=params, retry=read_only)
         if resp.is_redirect:

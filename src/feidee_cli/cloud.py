@@ -36,6 +36,21 @@ TOKEN_EXPIRED_CODE = 65283
 log = logging.getLogger("feidee.cloud")
 
 
+def is_xlsx(data: bytes) -> bool:
+    """确认是完整可读的 xlsx：zip 能打开、CRC 正确，且包含工作簿必需的部件。"""
+    import io
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            names = set(z.namelist())
+            if not {"[Content_Types].xml", "xl/workbook.xml"} <= names:
+                return False
+            return z.testzip() is None
+    except (zipfile.BadZipFile, ValueError, OSError):
+        return False
+
+
 def sign_headers(now_ms: int | None = None, nonce: str | None = None) -> dict[str, str]:
     nonce = nonce or str(random.randint(0, 10**16)).zfill(16)
     ts = str(now_ms if now_ms is not None else int(time.time() * 1000))
@@ -226,9 +241,9 @@ class CloudClient:
             try:
                 resp = self.http.get(url, timeout=60)
                 if resp.status_code < 400:
-                    if not resp.content.startswith(b"PK\x03\x04"):
-                        raise ApiError("下载到的不是 xlsx 文件", content_type=resp.headers.get("Content-Type"),
-                                       body=resp.text[:200])
+                    if not is_xlsx(resp.content):
+                        raise ApiError("下载到的不是完整的 xlsx 文件", content_type=resp.headers.get("Content-Type"),
+                                       bytes=len(resp.content))
                     return resp.content
                 last = ApiError(f"HTTP {resp.status_code}")
                 if resp.status_code < 500:

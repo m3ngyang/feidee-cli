@@ -51,6 +51,7 @@ class App:
         """经典账本 + 神象云账本。某一类拉取失败（登录失效除外）时只返回另一类并记录警告。"""
         books = None if refresh else self.store.cache_get(BOOKS_CACHE, BOOKS_TTL)
         if books is not None:
+            self._book_errors = []  # 缓存里只会有完整列表
             return books
         classic: list[dict[str, Any]] = []
         cloud: list[dict[str, Any]] = []
@@ -81,16 +82,31 @@ class App:
 
     def resolve_book(self, query: str) -> dict[str, Any]:
         try:
-            return resolve("book", query, self.books())
+            return self._resolve_book_in(query, self.books())
         except NotFound:
             pass
         try:
-            return resolve("book", query, self.books(refresh=True))
+            return self._resolve_book_in(query, self.books(refresh=True))
         except NotFound:
             # 账本列表不完整（某一类拉取失败）时，报告真正的原因（如需要重新登录），而不是「找不到账本」
             if self._book_errors:
-                raise next((e for e in self._book_errors if isinstance(e, AuthRequired)), self._book_errors[0]) from None
+                raise self._incomplete_list_error() from None
             raise
+
+    def _resolve_book_in(self, query: str, books: list[dict[str, Any]]) -> dict[str, Any]:
+        # 列表不完整时按名称解析可能选中另一类里的同名账本（例如把神象云账本的记账写进同名的经典账本），
+        # 因此只允许用账本 ID 精确指定
+        if self._book_errors and not re.fullmatch(r"#?\d+", str(query).strip()):
+            raise self._incomplete_list_error()
+        return resolve("book", query, books)
+
+    def _incomplete_list_error(self) -> FeideeError:
+        e = next((x for x in self._book_errors if isinstance(x, AuthRequired)), self._book_errors[0])
+        hint = "账本列表不完整（部分账本获取失败），为避免选错同名账本已停止；修复后重试，或用账本 ID 指定"
+        details = {k: v for k, v in e.details.items() if k != "hint"}
+        if isinstance(e, AuthRequired):
+            return AuthRequired(e.message, hint=f"运行 `feidee auth login` 重新登录；{hint}", **details)
+        return type(e)(e.message, hint=hint, **details)
 
     def selected_book(self) -> dict[str, Any] | None:
         """--book / FEIDEE_BOOK / 默认账本解析出的账本；都没设置时为 None（使用经典网页版的当前账本）。"""
@@ -124,12 +140,19 @@ class App:
             self._book_id = book["id"]
             return self._book_id
         if for_write:
-            book_id = next((b["id"] for b in self.books(refresh=True) if b.get("kind", "classic") == "classic" and b.get("current")), None)
-            if book_id is not None:
-                self.client.switch_book(book_id)
+            book_id = self.live_classic_current()
+            self.client.switch_book(book_id)
             self._book_id = book_id
             return book_id
         return self.store.load_session().get("server_book_id")
+
+    def live_classic_current(self) -> int:
+        """从经典网页版读取服务端当前账本（不切换）。确认不了就报错，绝不在未确认的账本上写入。"""
+        current = next((b["id"] for b in self.client.list_books() if b.get("current")), None)
+        if current is None:
+            raise ApiError("无法确认经典网页版的当前账本，已取消操作", hint="用 -b 指定账本，或用 `feidee books use` 设置默认账本")
+        self.store.update_session(server_book_id=current)
+        return current
 
     def use_book(self, query: str) -> dict[str, Any]:
         book = self.resolve_book(query)
@@ -213,7 +236,7 @@ class App:
             return cb.list_tx(begin, end, types=types, categories=categories, accounts=accounts, members=members,
                               projects=projects, stores=stores, keyword=keyword, limit=limit, sort=sort,
                               ascending=ascending, extra=extra)
-        self.ensure_book()
+        book_id = self.ensure_book()
         filters: dict[str, Any] = {
             "cids": self._ids("category", categories),
             "bids": self._ids("account", accounts),
@@ -253,7 +276,7 @@ class App:
         payout = round(sum(t["amount"] for t in items if t["type"] == "payout"), 2)
         return {
             "range": {"from": begin.isoformat(), "to": end.isoformat()},
-            "book_id": self._book_id,
+            "book_id": book_id,
             "book_kind": "classic",
             "count": len(items),
             "truncated": truncated,
@@ -331,14 +354,15 @@ class App:
         return kind, form, preview
 
     def add_tx(self, spec: dict[str, Any], dry_run: bool = False) -> dict[str, Any]:
+        prevalidate_tx(spec)  # 与账本无关的字段先校验，避免为一个明显错误的请求去登录/联网
         cb = self.cloud_book()
         if cb:
             return cb.add_tx(spec, dry_run=dry_run)
         # 先锁定目标账本，再解析科目/账户（元数据必须来自同一个账本）
-        self.ensure_book(for_write=not dry_run)
+        book_id = self.ensure_book(for_write=not dry_run)
         kind, form, preview = self.build_tx(spec)
         if dry_run:
-            return {"dry_run": True, "book_id": self._book_id, "book_kind": "classic", "transaction": preview,
+            return {"dry_run": True, "book_id": book_id, "book_kind": "classic", "transaction": preview,
                     "request": {"endpoint": f"/tally/{kind}.rmi", "form": form}}
         return self.submit_tx(kind, form, preview)
 
@@ -347,14 +371,14 @@ class App:
         cb = self.cloud_book()
         if cb:
             return cb.submit_tx(kind, payload, preview)
-        self.ensure_book(for_write=True)
+        book_id = self.ensure_book(for_write=True)
         form = payload
         text, parsed = self.client.create_tally(kind, form)
         _raise_for_tally_result(parsed, text, form)
         new_ids = _created_ids(parsed, text)
         if not new_ids:
             raise ApiError("记账接口未返回成功标志", body=text[:500], request=form)
-        return {"created": True, "book_id": self._book_id, "book_kind": "classic", "id": new_ids.get("id") or new_ids.get("outId"),
+        return {"created": True, "book_id": book_id, "book_kind": "classic", "id": new_ids.get("id") or new_ids.get("outId"),
                 "ids": new_ids, "transaction": preview}
 
     def update_tx(self, tx_id: int | str, changes: dict[str, Any], on: date | None = None, days_back: int = 90,
@@ -426,10 +450,12 @@ class App:
         if cb:
             return cb.delete_tx([str(i) for i in ids], dry_run=dry_run)
         ids = [_classic_id(i) for i in ids]
-        self.ensure_book(for_write=not dry_run)
         if dry_run:
-            return {"dry_run": True, "book_id": self.ensure_book(), "book_kind": "classic", "ids": ids,
+            # 预览与真正删除指向同一个账本：指定了账本就切到它，否则读取服务端当前账本（不切换、不删除）
+            book_id = self.ensure_book() if self.selected_book() else self.live_classic_current()
+            return {"dry_run": True, "book_id": book_id, "book_kind": "classic", "ids": ids,
                     "request": {"endpoint": "/tally/new.rmi", "form": {"opt": "batchDel", "ids": ",".join(map(str, ids))}}}
+        self.ensure_book(for_write=True)
         resp = self.client.delete_tallies(ids)
         result = resp.get("result") if isinstance(resp, dict) else None
         if isinstance(resp, dict) and resp.get("id") == -999:
@@ -450,19 +476,19 @@ class App:
         cb = self.cloud_book()
         if cb:
             return cb.report_monthly(begin_year, end_year)
-        self.ensure_book()
+        book_id = self.ensure_book()
         rows = models.normalize_year_sum(self.client.year_sum(begin_year, end_year))
         rows = [r for r in rows if begin_year <= int(r["month"][:4]) <= end_year]
-        return {"from_year": begin_year, "to_year": end_year, "book_id": self._book_id, "months": rows,
+        return {"from_year": begin_year, "to_year": end_year, "book_id": book_id, "months": rows,
                 "totals": {"income": round(sum(r["income"] for r in rows), 2), "payout": round(sum(r["payout"] for r in rows), 2)}}
 
     def report_category(self, begin: date, end: date, ctype: str = "all", extra: dict[str, str] | None = None) -> dict[str, Any]:
         cb = self.cloud_book()
         if cb:
             return cb.report_category(begin, end, ctype)
-        self.ensure_book()
+        book_id = self.ensure_book()
         raw = self.client.report("daily", beginDate=begin.strftime("%Y.%m.%d"), endDate=end.strftime("%Y.%m.%d"), **(extra or {}))
-        data: dict[str, Any] = {"range": {"from": begin.isoformat(), "to": end.isoformat()}, "book_id": self._book_id,
+        data: dict[str, Any] = {"range": {"from": begin.isoformat(), "to": end.isoformat()}, "book_id": book_id,
                                 **models.normalize_category_report(raw)}
         if ctype != "all":
             drop = "income" if ctype == "payout" else "payout"
@@ -474,8 +500,8 @@ class App:
         cb = self.cloud_book()
         if cb:
             return cb.report_assets()
-        self.ensure_book()
-        return {"book_id": self._book_id, **models.normalize_asset_report(self.client.report("asset"))}
+        book_id = self.ensure_book()
+        return {"book_id": book_id, **models.normalize_asset_report(self.client.report("asset"))}
 
     def report_account(self, account: str, begin: date, end: date) -> dict[str, Any]:
         cb = self.cloud_book()
@@ -514,6 +540,25 @@ class App:
             return content, "xls", f"{begin:%Y%m%d}-{end:%Y%m%d}"
         content, _ = self.client.export_xls()
         return content, "xls", "all"
+
+
+def prevalidate_tx(spec: dict[str, Any]) -> None:
+    """只依赖输入本身的校验（类型、金额、时间、必填字段），不需要账本元数据，也不发请求。"""
+    kind = models.norm_type(str(spec.get("type") or "payout"))
+    _parse_amount(spec.get("amount"))
+    models.parse_time(spec.get("time"))
+    if kind == "transfer":
+        if not spec.get("account") or not spec.get("to_account"):
+            raise InvalidArgument("转账需要 --account（转出）和 --to-account（转入）")
+    else:
+        if not spec.get("category"):
+            raise InvalidArgument(f"{'支出' if kind == 'payout' else '收入'}需要 --category", hint=f"用 `feidee categories --type {kind}` 查看")
+        if not spec.get("account"):
+            raise InvalidArgument("需要 --account", hint="用 `feidee accounts` 查看")
+    if spec.get("to_amount") not in (None, ""):
+        if kind != "transfer":
+            raise InvalidArgument("--to-amount 只用于转账")
+        _parse_amount(spec["to_amount"])
 
 
 def _classic_id(v: int | str) -> int:

@@ -255,3 +255,48 @@ def test_relogin_clears_cloud_token(home):
         FeideeClient(st)._complete_sso()
     sess = st.load_session()
     assert sess["cloud_token"] is None and sess["cloud_token_expires_at"] == 0
+
+
+
+# ---------------- second review ----------------
+
+def test_invalid_amount_fails_before_any_request(capsys):
+    with responses.RequestsMock() as r:  # 任何请求都会失败
+        code, _, err = run(capsys, "tx", "add", "payout", "0", "-c", "早午晚餐", "-a", "现金")
+        assert code == 2 and err["error"]["code"] == "INVALID_ARGUMENT" and not r.calls
+
+
+def test_implicit_read_reports_book_id(mock, capsys, home):
+    (home / "session.json").write_text(json.dumps({"server_book_id": 1001, "cookies": []}))
+    mock.post(f"{WWW}/tally/new.rmi", body=(FIX / "tally_list.json").read_text())
+    code, out, _ = run(capsys, "tx", "list", "--month", "2026-12")
+    assert code == 0 and out["book_id"] == 1001
+
+
+def test_implicit_write_confirms_classic_book_only(mock, switch, capsys):
+    mock.post(f"{WWW}/tally/payout.rmi", body="{id:{id:1},result:'ok'}")
+    code, out, _ = run(capsys, "tx", "add", "payout", "1", "-c", "早午晚餐", "-a", "现金")
+    assert code == 0 and out["book_id"] == 1001
+    # 写入时只查经典账本列表确认当前账本，不依赖神象云接口
+    assert not [c for c in mock.calls if "yun.feidee.net" in c.request.url]
+
+
+def test_implicit_write_refused_when_current_book_unknown(capsys, home):
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as r:
+        r.get(f"{WWW}/report_index.do", body='<ul><li data-bookid="1001" title="A"></li></ul>', content_type="text/html")
+        r.get(f"{WWW}/tally/new.do", body=(FIX / "tally_new.html").read_text(), content_type="text/html")
+        code, _, err = run(capsys, "tx", "add", "payout", "1", "-c", "早午晚餐", "-a", "现金")
+        assert code == 5 and "当前账本" in err["error"]["message"]
+        assert not [c for c in r.calls if c.request.method == "POST"]
+
+
+def test_delete_preview_uses_live_current_book(mock, capsys, home):
+    (home / "session.json").write_text(json.dumps({"server_book_id": 1002, "cookies": []}))  # 本地记录已过期
+    code, out, _ = run(capsys, "tx", "delete", "5001", "--dry-run")
+    assert code == 0 and out["book_id"] == 1001  # report_index 中 .cur 的才是服务端当前账本
+    assert not [c for c in mock.calls if "switchId" in c.request.url or c.request.method == "POST"]
+
+
+def test_api_malformed_url_is_structured(mock, capsys):
+    code, _, err = run(capsys, "api", "-X", "GET", "https://[")
+    assert code == 2 and err["error"]["code"] == "INVALID_ARGUMENT"

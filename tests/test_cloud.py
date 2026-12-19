@@ -57,6 +57,18 @@ MEMBERS = [{"id": "610000000000000001", "name": "本人", "hidden": False, "pare
 PROJECTS = [{"id": "620000000000000001", "name": "日本旅行", "hidden": False, "parent_id": "0"}]
 
 
+def make_xlsx(extra: bytes = b"") -> bytes:
+    """最小但完整的 xlsx（zip，含必需部件）。"""
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", "<Types/>")
+        z.writestr("xl/workbook.xml", "<workbook/>")
+        z.writestr("xl/worksheets/sheet1.xml", b"<worksheet/>" + extra)
+    return buf.getvalue()
+
+
 def tx_row(id_, bt, amount, t_ms, **kw):
     row = {"id": id_, "business_type": bt, "transaction_time": str(t_ms), "created_time": str(t_ms), "remark": kw.get("remark", ""),
            "amount": amount}
@@ -364,10 +376,10 @@ def test_cloud_export(mock, capsys, tmp_path, monkeypatch):
                                               "download_url": "https://file.feidee.com/file-gateway/v2/link/abc"}]})
 
     mock.add_callback(responses.GET, f"{YUN}/cab-migration-ws/v2/account-book/export/list", callback=listing)
-    mock.get("https://file.feidee.com/file-gateway/v2/link/abc", body=b"PK\x03\x04fake")
+    mock.get("https://file.feidee.com/file-gateway/v2/link/abc", body=make_xlsx())
     out_file = tmp_path / "x.xlsx"
     code, out, _ = run(capsys, "export", "--month", "2026-12", "--out", str(out_file))
-    assert code == 0 and out["scope"] == "20261201-20261231" and out_file.read_bytes().startswith(b"PK")
+    assert code == 0 and out["scope"] == "20261201-20261231" and out_file.read_bytes() == make_xlsx()
     b = body_of(last(mock, "POST", "/account-book/export"))
     assert b["start_time"] == 1796054400000 and b["categories"] == {}
 
@@ -487,3 +499,52 @@ def test_cloud_delete_dry_run(mock, capsys):
     code, out, _ = run(capsys, "tx", "delete", "500000000000000001", "--dry-run")
     assert code == 0 and out["dry_run"] is True and out["book_kind"] == "cloud"
     assert not [c for c in mock.calls if c.request.method == "DELETE"]
+
+
+
+# ---------------- second review ----------------
+
+def test_is_xlsx_rejects_truncated_and_unrelated_zip():
+    import io
+    import zipfile
+    good = make_xlsx(b"x" * 2000)
+    assert cloud.is_xlsx(good)
+    assert not cloud.is_xlsx(good[: len(good) // 2])          # 截断
+    assert not cloud.is_xlsx(b"PK\x03\x04" + b"junk")        # 只有签名
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("readme.txt", "not a workbook")
+    assert not cloud.is_xlsx(buf.getvalue())                  # 无关的 zip
+
+
+def _partial_mock(r, classic_html):
+    r.get(f"{WWW}/report_index.do", body=classic_html, content_type="text/html")
+    r.get(f"{LOGIN}/auth", json={"resCode": "-1", "resMsg": "未登录"})
+
+
+def test_book_name_refused_when_list_is_partial(capsys):
+    # 经典账本里有一个和云账本同名的「云账本」；云端登录失败时不能按名称把它当成唯一匹配
+    html = '<ul><li data-bookid="1001" title="云账本" class="cur"></li></ul>'
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as r:
+        _partial_mock(r, html)
+        code, _, err = run(capsys, "tx", "add", "payout", "1", "-c", "早餐", "-a", "钱包", "--dry-run")
+        assert code == 3 and err["error"]["code"] == "AUTH_REQUIRED" and "同名" in err["error"]["hint"]
+        assert not [c for c in r.calls if "switchId" in c.request.url]
+
+
+def test_book_id_still_works_when_list_is_partial(capsys):
+    html = '<ul><li data-bookid="1001" title="云账本" class="cur"></li></ul>'
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as r:
+        _partial_mock(r, html)
+        r.get(re.compile(rf"{WWW}/systemSet/book.do.*"), body="ok")
+        with pytest.raises(SystemExit) as e:
+            main(["books", "use", "1001"])
+    assert e.value.code == 0 and json.loads(capsys.readouterr()[0])["default_book"]["id"] == 1001
+
+
+def test_transfer_book_amount_falls_back_when_empty():
+    from feidee_cli.cloud_book import normalize_cloud_tx
+    row = tx_row("1", "Transfer", "10.00", T1, to_account={"id": "a", "name": "x", "currency": CNY})
+    row["from_account"]["currency"] = CNY
+    row.update(from_exchange_amount=None, exchange_amount="1.88")
+    assert normalize_cloud_tx(row, "SGD")["book_amount"] == 1.88
