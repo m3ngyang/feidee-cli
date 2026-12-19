@@ -74,10 +74,19 @@ class CloudClient:
         if not device_id:
             device_id = "fed-" + "".join(random.choice(string.ascii_letters + string.digits) for _ in range(28))
             self.store.update_session(cloud_device_id=device_id)
-        return json.dumps({
-            "model": "browser", "platform": "MacIntel", "os_version": "", "device_id": device_id,
-            "product_name": "cab-web", "product_version": "1.0", "locale": "zh-CN", "time_zone": "Asia/Shanghai",
-        }, separators=(",", ":"))
+        return json.dumps(
+            {
+                "model": "browser",
+                "platform": "MacIntel",
+                "os_version": "",
+                "device_id": device_id,
+                "product_name": "cab-web",
+                "product_version": "1.0",
+                "locale": "zh-CN",
+                "time_zone": "Asia/Shanghai",
+            },
+            separators=(",", ":"),
+        )
 
     def token(self, refresh: bool = False) -> str:
         sess = self.store.load_session()
@@ -85,8 +94,14 @@ class CloudClient:
             return sess["cloud_token"]
         try:
             resp = self.http.get(
-                AUTH_URL, timeout=self.timeout, allow_redirects=False,
-                headers={"Client-Key": AUTH_CLIENT_KEY, "Accept": "application/json, text/plain, */*", "Origin": WEB_ORIGIN},
+                AUTH_URL,
+                timeout=self.timeout,
+                allow_redirects=False,
+                headers={
+                    "Client-Key": AUTH_CLIENT_KEY,
+                    "Accept": "application/json, text/plain, */*",
+                    "Origin": WEB_ORIGIN,
+                },
             )
         except (requests.ConnectionError, requests.Timeout) as e:
             raise NetworkError(f"获取云账本 token 失败: {e}") from e
@@ -107,8 +122,16 @@ class CloudClient:
 
     # ================= 请求 =================
 
-    def call(self, method: str, path: str, *, book: str | None = None, params: dict[str, Any] | None = None,
-             body: Any = None, _retry: bool = True) -> Any:
+    def call(
+        self,
+        method: str,
+        path: str,
+        *,
+        book: str | None = None,
+        params: dict[str, Any] | None = None,
+        body: Any = None,
+        _retry: bool = True,
+    ) -> Any:
         url = path if path.startswith("http") else API_URL + (path if path.startswith("/") else "/" + path)
         # Bearer token 只能发给云账本接口本身，拒绝其他主机（例如 `feidee api --cloud https://evil/...`）
         if url != API_URL and not url.startswith(API_URL + "/"):
@@ -156,7 +179,9 @@ class CloudClient:
             raise AuthRequired("云账本 token 无效", body=payload)
         if resp.status_code >= 400:
             msg = payload.get("message") if isinstance(payload, dict) else None
-            raise ApiError(msg or f"云账本接口 HTTP {resp.status_code}", status=resp.status_code, path=path, body=payload)
+            raise ApiError(
+                msg or f"云账本接口 HTTP {resp.status_code}", status=resp.status_code, path=path, body=payload
+            )
         return payload
 
     # ================= 账本 =================
@@ -175,18 +200,29 @@ class CloudClient:
     # ================= 基础数据 =================
 
     def categories(self, book: str, trade_type: str) -> list[dict[str, Any]]:
-        return (self.call("GET", "/cab-config-ws/v2/account-book/categories", book=book, params={"trade_type": trade_type}) or {}).get("data") or []
+        return (
+            self.call("GET", "/cab-config-ws/v2/account-book/categories", book=book, params={"trade_type": trade_type})
+            or {}
+        ).get("data") or []
 
     def accounts(self, book: str) -> list[dict[str, Any]]:
-        return (self.call("GET", "/cab-config-ws/v2/account-book/accounts", book=book, params={"scene": "Common"}) or {}).get("data") or []
+        return (
+            self.call("GET", "/cab-config-ws/v2/account-book/accounts", book=book, params={"scene": "Common"}) or {}
+        ).get("data") or []
 
     def simple_list(self, book: str, kind: str) -> list[dict[str, Any]]:
         """kind: members / merchants / projects"""
-        return (self.call("GET", f"/cab-config-ws/v2/account-book/{kind}", book=book, params={"operation_codes": "C"}) or {}).get("data") or []
+        return (
+            self.call("GET", f"/cab-config-ws/v2/account-book/{kind}", book=book, params={"operation_codes": "C"}) or {}
+        ).get("data") or []
 
     def convert_rate(self, book: str, from_currency: str, to_currency: str) -> float:
-        d = self.call("GET", "/cab-config-ws/v2/account-book/currency-code/convert", book=book,
-                      params={"original_currency": from_currency, "target_currency": to_currency})
+        d = self.call(
+            "GET",
+            "/cab-config-ws/v2/account-book/currency-code/convert",
+            book=book,
+            params={"original_currency": from_currency, "target_currency": to_currency},
+        )
         rate = d.get("rate") if isinstance(d, dict) else None
         if rate is None and isinstance(d, dict) and isinstance(d.get("data"), dict):
             rate = d["data"].get("rate")
@@ -225,11 +261,20 @@ class CloudClient:
     # ================= 导出 =================
 
     def request_export(self, book: str, start_ms: int | str, end_ms: int | str, file_name: str) -> Any:
-        return self.call("POST", "/cab-migration-ws/v2/account-book/export", book=book,
-                         body={"categories": {}, "start_time": start_ms, "end_time": end_ms, "file_name": file_name})
+        return self.call(
+            "POST",
+            "/cab-migration-ws/v2/account-book/export",
+            book=book,
+            body={"categories": {}, "start_time": start_ms, "end_time": end_ms, "file_name": file_name},
+        )
 
     def export_list(self, book: str, page: int = 1, size: int = 20) -> Any:
-        return self.call("GET", "/cab-migration-ws/v2/account-book/export/list", book=book, params={"page_num": page, "page_size": size})
+        return self.call(
+            "GET",
+            "/cab-migration-ws/v2/account-book/export/list",
+            book=book,
+            params={"page_num": page, "page_size": size},
+        )
 
     def download(self, url: str, attempts: int = 4) -> bytes:
         """下载导出的 .xlsx。文件走 CDN（file.feidee.com），偶发 DNS/连接失败，按指数退避重试。
@@ -242,13 +287,16 @@ class CloudClient:
                 resp = self.http.get(url, timeout=60)
                 if resp.status_code < 400:
                     if not is_xlsx(resp.content):
-                        raise ApiError("下载到的不是完整的 xlsx 文件", content_type=resp.headers.get("Content-Type"),
-                                       bytes=len(resp.content))
+                        raise ApiError(
+                            "下载到的不是完整的 xlsx 文件",
+                            content_type=resp.headers.get("Content-Type"),
+                            bytes=len(resp.content),
+                        )
                     return resp.content
                 last = ApiError(f"HTTP {resp.status_code}")
                 if resp.status_code < 500:
                     break
             except requests.RequestException as e:
                 last = e
-            time.sleep(min(2 ** i, 8))
+            time.sleep(min(2**i, 8))
         raise ApiError(f"下载导出文件失败: {last}")

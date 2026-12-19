@@ -19,9 +19,23 @@ LOGIN = "https://login.sui.com"
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("FEIDEE_HOME", str(tmp_path))
     monkeypatch.delenv("FEIDEE_BOOK", raising=False)
-    (tmp_path / "session.json").write_text(json.dumps({"cookies": [
-        {"name": "SESSION", "value": "x", "domain": ".sui.com", "path": "/", "secure": True, "expires": None, "rest": {}}
-    ]}))
+    (tmp_path / "session.json").write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {
+                        "name": "SESSION",
+                        "value": "x",
+                        "domain": ".sui.com",
+                        "path": "/",
+                        "secure": True,
+                        "expires": None,
+                        "rest": {},
+                    }
+                ]
+            }
+        )
+    )
     return tmp_path
 
 
@@ -32,7 +46,10 @@ def mock():
         r.get(f"{WWW}/report_index.do", body=(FIX / "report_index.html").read_text(), content_type="text/html")
         # 神象云：没有云账本
         r.get(f"{LOGIN}/auth", json={"resCode": "0", "object": {"token": "tok", "expires": 3600}})
-        r.get("https://yun.feidee.net/cab-service-ws/v2/user/account-books", json={"data": [], "paging": {"has_more": False}})
+        r.get(
+            "https://yun.feidee.net/cab-service-ws/v2/user/account-books",
+            json={"data": [], "paging": {"has_more": False}},
+        )
         yield r
 
 
@@ -40,7 +57,11 @@ def run(capsys, *args):
     with pytest.raises(SystemExit) as e:
         main(list(args))
     out, err = capsys.readouterr()
-    return e.value.code, (json.loads(out) if out.strip() else None), (json.loads(err) if err.strip().startswith("{") else err)
+    return (
+        e.value.code,
+        (json.loads(out) if out.strip() else None),
+        (json.loads(err) if err.strip().startswith("{") else err),
+    )
 
 
 def form_of(call):
@@ -48,13 +69,37 @@ def form_of(call):
 
 
 def test_add_payout_dry_run(mock, capsys):
-    code, out, _ = run(capsys, "tx", "add", "payout", "32.5", "-c", "早午晚餐", "-a", "微信钱包", "-m", "牛肉面",
-                       "-t", "2026-12-19 12:30", "--store", "美团外卖", "--dry-run")
+    code, out, _ = run(
+        capsys,
+        "tx",
+        "add",
+        "payout",
+        "32.5",
+        "-c",
+        "早午晚餐",
+        "-a",
+        "微信钱包",
+        "-m",
+        "牛肉面",
+        "-t",
+        "2026-12-19 12:30",
+        "--store",
+        "美团外卖",
+        "--dry-run",
+    )
     assert code == 0
     assert out["dry_run"] is True
     assert out["request"]["endpoint"] == "/tally/payout.rmi"
-    assert out["request"]["form"] == {"time": "2026.12.19 12:30", "price": "32.50", "memo": "牛肉面", "category": "101",
-                                      "store": "22", "project": "0", "member": "0", "account": "13"}
+    assert out["request"]["form"] == {
+        "time": "2026.12.19 12:30",
+        "price": "32.50",
+        "memo": "牛肉面",
+        "category": "101",
+        "store": "22",
+        "project": "0",
+        "member": "0",
+        "account": "13",
+    }
     assert not [c for c in mock.calls if c.request.method == "POST"]
 
 
@@ -115,7 +160,9 @@ def test_list(mock, capsys):
 
 def test_list_category_filter_expands_parent(mock, capsys):
     mock.post(f"{WWW}/tally/new.rmi", body=(FIX / "tally_list.json").read_text())
-    code, out, _ = run(capsys, "tx", "list", "--from", "2026-12-01", "--to", "2026-12-19", "-c", "食品酒水", "--limit", "1")
+    code, out, _ = run(
+        capsys, "tx", "list", "--from", "2026-12-01", "--to", "2026-12-19", "-c", "食品酒水", "--limit", "1"
+    )
     assert code == 0 and out["count"] == 1 and out["truncated"] is True
     assert form_of(mock.calls[-1])["cids"] == "100,101,102"
 
@@ -141,8 +188,10 @@ def test_delete_requires_yes(mock, switch, capsys):
 
 def test_batch_validates_before_submitting(mock, switch, capsys, monkeypatch, tmp_path):
     f = tmp_path / "items.jsonl"
-    f.write_text('{"type":"payout","amount":12,"category":"早午晚餐","account":"现金"}\n'
-                 '{"type":"payout","amount":3,"category":"不存在","account":"现金"}\n')
+    f.write_text(
+        '{"type":"payout","amount":12,"category":"早午晚餐","account":"现金"}\n'
+        '{"type":"payout","amount":3,"category":"不存在","account":"现金"}\n'
+    )
     code, _, err = run(capsys, "tx", "batch", str(f))
     assert code == 2 and err["error"]["details"]["errors"][0]["index"] == 1
     assert not [c for c in mock.calls if c.request.method == "POST"]
@@ -158,7 +207,11 @@ def test_book_switch(mock, capsys, home):
 
 def test_auth_expired(capsys):
     with responses.RequestsMock() as r:
-        r.get(f"{WWW}/tally/new.do", status=302, headers={"Location": f"{LOGIN}/auth.do?returnUrl=https://www.sui.com/sso/redirect.do"})
+        r.get(
+            f"{WWW}/tally/new.do",
+            status=302,
+            headers={"Location": f"{LOGIN}/auth.do?returnUrl=https://www.sui.com/sso/redirect.do"},
+        )
         r.get(f"{LOGIN}/auth.do", status=302, headers={"Location": f"{LOGIN}/"})
         r.get(f"{LOGIN}/", body=(FIX / "login_page.html").read_text(), content_type="text/html")
         code, _, err = run(capsys, "accounts")
@@ -167,7 +220,11 @@ def test_auth_expired(capsys):
 
 def test_sso_refresh_then_retry(capsys):
     with responses.RequestsMock() as r:
-        r.get(f"{WWW}/tally/new.do", status=302, headers={"Location": f"{LOGIN}/auth.do?returnUrl=https://www.sui.com/sso/redirect.do"})
+        r.get(
+            f"{WWW}/tally/new.do",
+            status=302,
+            headers={"Location": f"{LOGIN}/auth.do?returnUrl=https://www.sui.com/sso/redirect.do"},
+        )
         r.get(f"{LOGIN}/auth.do", body=(FIX / "sso_form.html").read_text(), content_type="text/html")
         r.post(f"{WWW}/sso/redirect.do", status=302, headers={"Location": f"{WWW}/"})
         r.get(f"{WWW}/", body="<html>home</html>", content_type="text/html")
@@ -197,6 +254,7 @@ def test_common_options_after_subcommand(mock, capsys):
 
 # ---------------- review fixes ----------------
 
+
 def test_param_cannot_override_operation(mock, capsys):
     code, _, err = run(capsys, "tx", "list", "--param", "opt=batchDel", "--param", "ids=1,2")
     assert code == 2 and "opt" in err["error"]["message"]
@@ -222,6 +280,7 @@ def test_selected_classic_book_switches_before_metadata(mock, switch, capsys, ho
 
 def test_classic_read_rmi_retries_but_write_does_not(mock, switch, capsys):
     import requests as rq
+
     mock.post(f"{WWW}/tally/new.rmi", body=rq.ConnectionError("blip"))
     mock.post(f"{WWW}/tally/new.rmi", body=(FIX / "tally_list.json").read_text())
     code, out, _ = run(capsys, "tx", "list", "--month", "2026-12")
@@ -247,6 +306,7 @@ def test_table_has_currency_column(mock, capsys):
 def test_relogin_clears_cloud_token(home):
     from feidee_cli.client import FeideeClient
     from feidee_cli.store import Store
+
     st = Store(home)
     st.update_session(cloud_token="old-account-token", cloud_token_expires_at=9999999999)
     with responses.RequestsMock() as r:
@@ -257,8 +317,8 @@ def test_relogin_clears_cloud_token(home):
     assert sess["cloud_token"] is None and sess["cloud_token_expires_at"] == 0
 
 
-
 # ---------------- second review ----------------
+
 
 def test_invalid_amount_fails_before_any_request(capsys):
     with responses.RequestsMock() as r:  # 任何请求都会失败
@@ -283,7 +343,9 @@ def test_implicit_write_confirms_classic_book_only(mock, switch, capsys):
 
 def test_implicit_write_refused_when_current_book_unknown(capsys, home):
     with responses.RequestsMock(assert_all_requests_are_fired=False) as r:
-        r.get(f"{WWW}/report_index.do", body='<ul><li data-bookid="1001" title="A"></li></ul>', content_type="text/html")
+        r.get(
+            f"{WWW}/report_index.do", body='<ul><li data-bookid="1001" title="A"></li></ul>', content_type="text/html"
+        )
         r.get(f"{WWW}/tally/new.do", body=(FIX / "tally_new.html").read_text(), content_type="text/html")
         code, _, err = run(capsys, "tx", "add", "payout", "1", "-c", "早午晚餐", "-a", "现金")
         assert code == 5 and "当前账本" in err["error"]["message"]

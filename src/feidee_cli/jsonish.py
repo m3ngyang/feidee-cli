@@ -100,7 +100,7 @@ class _Parser:
                 self.i += 1
                 e = self.peek()
                 if e == "u":
-                    buf.append(chr(int(self.s[self.i + 1:self.i + 5], 16)))
+                    buf.append(chr(int(self.s[self.i + 1 : self.i + 5], 16)))
                     self.i += 5
                     continue
                 buf.append(_ESCAPES.get(e, e))
@@ -114,7 +114,7 @@ class _Parser:
         start = self.i
         while self.i < len(self.s) and self.s[self.i] in _NUM_CHARS:
             self.i += 1
-        raw = self.s[start:self.i]
+        raw = self.s[start : self.i]
         try:
             return int(raw)
         except ValueError:
@@ -127,7 +127,7 @@ class _Parser:
         start = self.i
         while self.i < len(self.s) and self.s[self.i] in _IDENT_CHARS:
             self.i += 1
-        return self.s[start:self.i]
+        return self.s[start : self.i]
 
 
 def loads(text: str) -> Any:

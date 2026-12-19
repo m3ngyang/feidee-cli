@@ -18,7 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 png = ["pillow>=10"]
-dev = ["pytest>=8", "responses>=0.25", "pillow>=10"]
+dev = ["pytest>=8", "responses>=0.25", "pillow>=10", "black==24.8.0"]
 
 [project.scripts]
 feidee = "feidee_cli.cli:main"
@@ -28,3 +28,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.black]
+line-length = 120
+target-version = ["py310"]

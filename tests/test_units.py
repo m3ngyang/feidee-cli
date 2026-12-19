@@ -13,15 +13,19 @@ FIX = Path(__file__).parent / "fixtures"
 
 # ---------- jsonish ----------
 
-@pytest.mark.parametrize("text,expected", [
-    ("{result:'ok'}", {"result": "ok"}),
-    ("{result:'2'}", {"result": "2"}),
-    ("{id:{id:123},result:'ok'}", {"id": {"id": 123}, "result": "ok"}),
-    ("{result:'ok', id:{outId:1,inId:2}}", {"result": "ok", "id": {"outId": 1, "inId": 2}}),
-    ('{"a": [1, 2.5, -3], "b": null}', {"a": [1, 2.5, -3], "b": None}),
-    ("{msg:'it\\'s, ok: yes', flag:true, u:undefined}", {"msg": "it's, ok: yes", "flag": True, "u": None}),
-    ("{'k':\"v\",}", {"k": "v"}),
-])
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("{result:'ok'}", {"result": "ok"}),
+        ("{result:'2'}", {"result": "2"}),
+        ("{id:{id:123},result:'ok'}", {"id": {"id": 123}, "result": "ok"}),
+        ("{result:'ok', id:{outId:1,inId:2}}", {"result": "ok", "id": {"outId": 1, "inId": 2}}),
+        ('{"a": [1, 2.5, -3], "b": null}', {"a": [1, 2.5, -3], "b": None}),
+        ("{msg:'it\\'s, ok: yes', flag:true, u:undefined}", {"msg": "it's, ok: yes", "flag": True, "u": None}),
+        ("{'k':\"v\",}", {"k": "v"}),
+    ],
+)
 def test_jsonish(text, expected):
     assert jsonish.loads(text) == expected
 
@@ -33,11 +37,19 @@ def test_jsonish_rejects_garbage():
 
 # ---------- parsing ----------
 
+
 def test_parse_meta():
     meta = parsing.parse_meta((FIX / "tally_new.html").read_text())
     cats = {(c["type"], c["id"]): c for c in meta["categories"]}
     assert cats[("payout", 100)]["is_leaf"] is False
-    assert cats[("payout", 101)] == {"id": 101, "name": "早午晚餐", "type": "payout", "parent_id": 100, "is_leaf": True, "parent_name": "食品酒水"}
+    assert cats[("payout", 101)] == {
+        "id": 101,
+        "name": "早午晚餐",
+        "type": "payout",
+        "parent_id": 100,
+        "is_leaf": True,
+        "parent_name": "食品酒水",
+    }
     assert cats[("income", 301)]["parent_name"] == "职业收入"
     assert [a["name"] for a in meta["accounts"]] == ["现金", "招商银行", "微信钱包"]
     assert meta["stores"] == [{"id": 21, "name": "超市"}, {"id": 22, "name": "美团外卖"}]
@@ -47,11 +59,16 @@ def test_parse_meta():
 
 def test_parse_books():
     books = parsing.parse_books((FIX / "report_index.html").read_text())
-    assert books == [{"id": 1001, "name": "日常账本", "current": True}, {"id": 1002, "name": "装修账本", "current": False}]
+    assert books == [
+        {"id": 1001, "name": "日常账本", "current": True},
+        {"id": 1002, "name": "装修账本", "current": False},
+    ]
 
 
 def test_auto_submit_form():
-    method, action, data = parsing.auto_submit_form((FIX / "sso_form.html").read_text(), "https://login.sui.com/auth.do")
+    method, action, data = parsing.auto_submit_form(
+        (FIX / "sso_form.html").read_text(), "https://login.sui.com/auth.do"
+    )
     assert method == "POST" and action == "https://www.sui.com/sso/redirect.do"
     assert data == {"token": "abc", "returnUrl": "https://www.sui.com/"}
     assert parsing.auto_submit_form("<html></html>", "x") is None
@@ -60,6 +77,7 @@ def test_auto_submit_form():
 
 # ---------- models ----------
 
+
 def _raw_list():
     return list(models.iter_raw_tallies(json.loads((FIX / "tally_list.json").read_text())))
 
@@ -67,9 +85,18 @@ def _raw_list():
 def test_normalize_tally_payout():
     t = models.normalize_tally(_raw_list()[0], {22: "美团外卖"})
     assert t == {
-        "id": 5001, "type": "payout", "type_name": "支出", "time": "2026-12-19T12:00:00+08:00", "amount": 32.5,
-        "category": {"id": 101, "name": "早午晚餐"}, "account": {"id": 13, "name": "微信钱包"}, "to_account": None,
-        "member": {"id": 31, "name": "本人"}, "project": None, "store": {"id": 22, "name": "美团外卖"}, "memo": "牛肉面",
+        "id": 5001,
+        "type": "payout",
+        "type_name": "支出",
+        "time": "2026-12-19T12:00:00+08:00",
+        "amount": 32.5,
+        "category": {"id": 101, "name": "早午晚餐"},
+        "account": {"id": 13, "name": "微信钱包"},
+        "to_account": None,
+        "member": {"id": 31, "name": "本人"},
+        "project": None,
+        "store": {"id": 22, "name": "美团外卖"},
+        "memo": "牛肉面",
     }
 
 
@@ -82,16 +109,32 @@ def test_normalize_tally_transfer():
 
 def test_update_form_keeps_fields():
     form = models.tally_update_form(_raw_list()[0])
-    assert form == {"id": "5001", "store": "22", "category": "101", "project": "0", "member": "31", "memo": "牛肉面",
-                    "url": "", "time": "2026.12.19 12:00", "price": "32.50", "account": "13"}
+    assert form == {
+        "id": "5001",
+        "store": "22",
+        "category": "101",
+        "project": "0",
+        "member": "31",
+        "memo": "牛肉面",
+        "url": "",
+        "time": "2026.12.19 12:00",
+        "price": "32.50",
+        "account": "13",
+    }
     tform = models.tally_update_form(_raw_list()[2])
     assert tform["out_account"] == "12" and tform["in_account"] == "13" and "account" not in tform
     assert tform["price2"] == "500.00"
 
 
 def test_id_prefers_sid_and_store_fields():
-    raw = {"tranId": 1, "sId": "9007199254740993", "tranType": 2, "transferStoreId": 7, "sellerAcountId": 13,
-           "date": {"time": 1797652800000}}
+    raw = {
+        "tranId": 1,
+        "sId": "9007199254740993",
+        "tranType": 2,
+        "transferStoreId": 7,
+        "sellerAcountId": 13,
+        "date": {"time": 1797652800000},
+    }
     t = models.normalize_tally(raw, {7: "加油站"})
     assert t["id"] == 9007199254740993
     assert t["store"] == {"id": 7, "name": "加油站"} and t["to_account"]["id"] == 13
@@ -100,6 +143,7 @@ def test_id_prefers_sid_and_store_fields():
 
 def test_web_time():
     from datetime import datetime
+
     assert models.web_time(datetime(2026, 1, 5, 8, 3)) == "2026.01.05 08:03"
     assert models.web_time(datetime(2026, 1, 5, 8, 3, 7)) == "2026.01.05 08:03:7"
 
@@ -117,11 +161,14 @@ def test_parse_time_and_dates():
 
 def test_year_sum():
     rows = models.normalize_year_sum({"2026": {"1": {"income": 10, "payout": 3}, "12": {"income": 1, "payout": 2.5}}})
-    assert rows == [{"month": "2026-01", "income": 10.0, "payout": 3.0, "balance": 7.0},
-                    {"month": "2026-12", "income": 1.0, "payout": 2.5, "balance": -1.5}]
+    assert rows == [
+        {"month": "2026-01", "income": 10.0, "payout": 3.0, "balance": 7.0},
+        {"month": "2026-12", "income": 1.0, "payout": 2.5, "balance": -1.5},
+    ]
 
 
 # ---------- resolver ----------
+
 
 @pytest.fixture
 def meta():
@@ -157,20 +204,34 @@ def test_resolve_not_found_suggests(meta):
 
 
 def test_compare_row():
-    row = models.normalize_compare_row({"balance": -120.5, "dayBalance": 30, "date": {"time": 1797652800000},
-                                        "money": {"in": 0, "out": 30, "income": 0, "payout": 0, "claims": 0, "debet": 0}})
+    row = models.normalize_compare_row(
+        {
+            "balance": -120.5,
+            "dayBalance": 30,
+            "date": {"time": 1797652800000},
+            "money": {"in": 0, "out": 30, "income": 0, "payout": 0, "claims": 0, "debet": 0},
+        }
+    )
     assert row == {"date": "2026-12-19", "inflow": 0.0, "outflow": 30.0, "day_change": 30.0, "balance": -120.5}
 
 
 def test_memo_html_unescaped_on_read_and_update():
-    raw = {"sId": "1", "tranType": 1, "memo": "a&amp;b &lt;x&gt;", "categoryName": "R&amp;D", "categoryId": 5,
-           "itemAmount": 1, "date": {"time": 1797652800000}}
+    raw = {
+        "sId": "1",
+        "tranType": 1,
+        "memo": "a&amp;b &lt;x&gt;",
+        "categoryName": "R&amp;D",
+        "categoryId": 5,
+        "itemAmount": 1,
+        "date": {"time": 1797652800000},
+    }
     assert models.normalize_tally(raw)["memo"] == "a&b <x>"
     assert models.normalize_tally(raw)["category"]["name"] == "R&D"
     assert models.tally_update_form(raw)["memo"] == "a&b <x>"
 
 
 # ---------- review fixes ----------
+
 
 @pytest.mark.parametrize("bad", ["25:00", "2026-02-30 10:00", "2026-12-19 24:61"])
 def test_parse_time_invalid_is_structured(bad):
@@ -185,13 +246,21 @@ def test_parse_month_and_types():
 
 
 def test_transfer_edit_keeps_receiving_amount_when_currency_amount_zero():
-    raw = {"sId": "1", "tranType": 2, "itemAmount": 50, "currencyAmount": 0, "buyerAcountId": 1, "sellerAcountId": 2,
-           "date": {"time": 1797652800000}}
+    raw = {
+        "sId": "1",
+        "tranType": 2,
+        "itemAmount": 50,
+        "currencyAmount": 0,
+        "buyerAcountId": 1,
+        "sellerAcountId": 2,
+        "date": {"time": 1797652800000},
+    }
     assert models.tally_update_form(raw)["price2"] == "50.00"
 
 
 def test_amount_must_be_finite_and_bounded():
     from feidee_cli.app import _parse_amount
+
     for bad in ("inf", "nan", "1e10", "-1", "0"):
         with pytest.raises(InvalidArgument):
             _parse_amount(bad)
@@ -200,12 +269,20 @@ def test_amount_must_be_finite_and_bounded():
 
 def test_redact_login_material():
     from feidee_cli.client import redact
-    assert redact({"email": "a", "password": "x", "uid": "u", "vccode": "v", "token": "t", "opt": "list2"}) == \
-        {"email": "a", "password": "***", "uid": "***", "vccode": "***", "token": "***", "opt": "list2"}
+
+    assert redact({"email": "a", "password": "x", "uid": "u", "vccode": "v", "token": "t", "opt": "list2"}) == {
+        "email": "a",
+        "password": "***",
+        "uid": "***",
+        "vccode": "***",
+        "token": "***",
+        "opt": "list2",
+    }
 
 
 def test_store_writes_leave_no_temp_files(tmp_path):
     from feidee_cli.store import Store
+
     st = Store(tmp_path)
     for i in range(3):
         st.cache_set("k", {"i": i})

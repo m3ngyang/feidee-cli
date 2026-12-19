@@ -48,7 +48,9 @@ def show(state: State, data: Any, table: tuple[list[dict[str, Any]], list[tuple[
 
 @click.group(context_settings=CTX)
 @click.option("--book", "-b", envvar="FEIDEE_BOOK", help="账本名称或 ID（默认用 `feidee books use` 设置的账本）")
-@click.option("--output", "-o", "fmt", type=click.Choice(["json", "table"]), default="json", show_default=True, help="输出格式")
+@click.option(
+    "--output", "-o", "fmt", type=click.Choice(["json", "table"]), default="json", show_default=True, help="输出格式"
+)
 @click.option("--verbose", "-v", is_flag=True, help="打印 HTTP 调试日志到 stderr")
 @click.version_option(__version__, prog_name="feidee")
 @click.pass_context
@@ -72,20 +74,34 @@ def cli(ctx: click.Context, book: str | None, fmt: str, verbose: bool) -> None:
 
 # ======================= auth =======================
 
+
 @cli.group(context_settings=CTX)
 def auth() -> None:
     """登录、登录状态、退出。"""
 
 
 @auth.command("login", context_settings=CTX)
-@click.option("--method", type=click.Choice(["qr", "password"]), default="qr", show_default=True,
-              help="qr: 随手记 App 扫码（推荐）；password: 账号密码（读取 FEIDEE_USERNAME / FEIDEE_PASSWORD 或交互输入）")
-@click.option("--qr-file", type=click.Path(dir_okay=False, path_type=Path), help="二维码图片保存路径（.png/.svg），默认保存在配置目录")
+@click.option(
+    "--method",
+    type=click.Choice(["qr", "password"]),
+    default="qr",
+    show_default=True,
+    help="qr: 随手记 App 扫码（推荐）；password: 账号密码（读取 FEIDEE_USERNAME / FEIDEE_PASSWORD 或交互输入）",
+)
+@click.option(
+    "--qr-file",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="二维码图片保存路径（.png/.svg），默认保存在配置目录",
+)
 @click.option("--open/--no-open", "open_image", default=False, help="用系统看图程序打开二维码图片")
-@click.option("--ascii/--no-ascii", "ascii_qr", default=None, help="在终端 (stderr) 打印字符二维码，默认仅在终端交互时打印")
+@click.option(
+    "--ascii/--no-ascii", "ascii_qr", default=None, help="在终端 (stderr) 打印字符二维码，默认仅在终端交互时打印"
+)
 @click.option("--timeout", default=180, show_default=True, help="等待扫码的秒数")
 @pass_state
-def auth_login(state: State, method: str, qr_file: Path | None, open_image: bool, ascii_qr: bool | None, timeout: int) -> None:
+def auth_login(
+    state: State, method: str, qr_file: Path | None, open_image: bool, ascii_qr: bool | None, timeout: int
+) -> None:
     """登录随手记，会话保存在 ~/.config/feidee-cli/session.json。"""
     import os
 
@@ -101,8 +117,13 @@ def auth_login(state: State, method: str, qr_file: Path | None, open_image: bool
 
         def on_qr(qr: dict[str, Any]) -> None:
             path = _write_qr(qr["content"], target)
-            output.event("qr", file=str(path), content=qr["content"], expires_in=qr["valid_seconds"],
-                         message="请用随手记 App 扫描二维码并确认登录")
+            output.event(
+                "qr",
+                file=str(path),
+                content=qr["content"],
+                expires_in=qr["valid_seconds"],
+                message="请用随手记 App 扫描二维码并确认登录",
+            )
             if ascii_qr:
                 _print_ascii_qr(qr["content"])
             if open_image:
@@ -166,12 +187,14 @@ def auth_status(state: State) -> None:
         output.emit_json({"logged_in": False, "reason": e.message, "hint": e.hint})
         return
     cfg = app.store.load_config()
-    output.emit_json({
-        "logged_in": True,
-        "logged_in_at": sess.get("logged_in_at"),
-        "default_book": {"id": cfg.get("book_id"), "name": cfg.get("book_name")} if cfg.get("book_id") else None,
-        "books": books,
-    })
+    output.emit_json(
+        {
+            "logged_in": True,
+            "logged_in_at": sess.get("logged_in_at"),
+            "default_book": {"id": cfg.get("book_id"), "name": cfg.get("book_name")} if cfg.get("book_id") else None,
+            "books": books,
+        }
+    )
 
 
 @auth.command("logout", context_settings=CTX)
@@ -199,6 +222,7 @@ def auth_import_cookies(state: State, cookie: str | None) -> None:
 
 # ======================= books =======================
 
+
 @cli.group(context_settings=CTX)
 def books() -> None:
     """账本列表与切换。"""
@@ -214,7 +238,11 @@ def books_list(state: State, refresh: bool) -> None:
     for b in data:
         b["default"] = str(b["id"]) == str(cfg.get("book_id"))
     rows = [dict(b, kind_name="神象云" if b.get("kind") == "cloud" else "经典") for b in data]
-    show(state, data, (rows, [("id", "ID"), ("name", "账本"), ("kind_name", "类型"), ("currency", "币种"), ("default", "默认")]))
+    show(
+        state,
+        data,
+        (rows, [("id", "ID"), ("name", "账本"), ("kind_name", "类型"), ("currency", "币种"), ("default", "默认")]),
+    )
 
 
 @books.command("use", context_settings=CTX)
@@ -226,6 +254,7 @@ def books_use(state: State, book: str) -> None:
 
 
 # ======================= 基础数据 =======================
+
 
 @cli.command("meta", context_settings=CTX)
 @click.option("--refresh", is_flag=True, help="忽略缓存重新拉取")
@@ -261,7 +290,11 @@ def categories_cmd(state: State, ctype: str | None, tree: bool, refresh: bool) -
             data.append({"id": None, "name": "(未归类)", "children": orphans})
         output.emit_json(data)
         return
-    show(state, cats, (cats, [("id", "ID"), ("type", "类型"), ("parent_name", "一级科目"), ("name", "名称"), ("is_leaf", "可记账")]))
+    show(
+        state,
+        cats,
+        (cats, [("id", "ID"), ("type", "类型"), ("parent_name", "一级科目"), ("name", "名称"), ("is_leaf", "可记账")]),
+    )
 
 
 def _simple_list(kind: str, label: str):
@@ -284,13 +317,23 @@ for _kind, _label in (("accounts", "账户"), ("members", "成员"), ("projects"
 
 # ======================= 流水 =======================
 
+
 @cli.group(context_settings=CTX)
 def tx() -> None:
     """流水（记账记录）：查询、记一笔、批量记账、修改、删除。"""
 
 
-TX_COLUMNS = [("id", "ID"), ("time", "时间"), ("type_name", "类型"), ("amount", "金额"), ("currency", "币种"),
-              ("category", "科目"), ("account", "账户"), ("to_account", "转入"), ("memo", "备注")]
+TX_COLUMNS = [
+    ("id", "ID"),
+    ("time", "时间"),
+    ("type_name", "类型"),
+    ("amount", "金额"),
+    ("currency", "币种"),
+    ("category", "科目"),
+    ("account", "账户"),
+    ("to_account", "转入"),
+    ("memo", "备注"),
+]
 
 
 @tx.command("list", context_settings=CTX)
@@ -309,12 +352,40 @@ TX_COLUMNS = [("id", "ID"), ("time", "时间"), ("type_name", "类型"), ("amoun
 @click.option("--asc", is_flag=True, help="升序（默认降序）")
 @click.option("--param", "params", multiple=True, help="直接附加到接口的参数 key=value（调试用）")
 @pass_state
-def tx_list(state: State, from_, to, month, types, categories, accounts, members, projects, stores, keyword, limit, sort, asc, params) -> None:
+def tx_list(
+    state: State,
+    from_,
+    to,
+    month,
+    types,
+    categories,
+    accounts,
+    members,
+    projects,
+    stores,
+    keyword,
+    limit,
+    sort,
+    asc,
+    params,
+) -> None:
     """查询流水。"""
     begin, end = date_range(from_, to, month)
-    data = state.app.list_tx(begin, end, types=types, categories=categories, accounts=accounts, members=members,
-                             projects=projects, stores=stores, keyword=keyword, limit=limit, sort=sort,
-                             ascending=asc, extra=parse_kv(params))
+    data = state.app.list_tx(
+        begin,
+        end,
+        types=types,
+        categories=categories,
+        accounts=accounts,
+        members=members,
+        projects=projects,
+        stores=stores,
+        keyword=keyword,
+        limit=limit,
+        sort=sort,
+        ascending=asc,
+        extra=parse_kv(params),
+    )
     show(state, data, (data["transactions"], TX_COLUMNS))
 
 
@@ -347,7 +418,21 @@ def _tx_fields(f):
 @_tx_fields
 @click.option("--dry-run", is_flag=True, help="只解析校验并显示将提交的内容，不真正记账")
 @pass_state
-def tx_add(state: State, tx_type, amount, category, account, to_account, to_amount, member, project, store, time_, memo, dry_run) -> None:
+def tx_add(
+    state: State,
+    tx_type,
+    amount,
+    category,
+    account,
+    to_account,
+    to_amount,
+    member,
+    project,
+    store,
+    time_,
+    memo,
+    dry_run,
+) -> None:
     """记一笔。TYPE: payout(支出) / income(收入) / transfer(转账)；AMOUNT 为正数。
 
     \b
@@ -356,8 +441,19 @@ def tx_add(state: State, tx_type, amount, category, account, to_account, to_amou
       feidee tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
       feidee tx add transfer 500 -a 招商银行 --to-account 微信钱包
     """
-    spec = dict(type=tx_type, amount=amount, category=category, account=account, to_account=to_account, to_amount=to_amount,
-                member=member, project=project, store=store, time=time_, memo=memo)
+    spec = dict(
+        type=tx_type,
+        amount=amount,
+        category=category,
+        account=account,
+        to_account=to_account,
+        to_amount=to_amount,
+        member=member,
+        project=project,
+        store=store,
+        time=time_,
+        memo=memo,
+    )
     output.emit_json(state.app.add_tx(spec, dry_run=dry_run))
 
 
@@ -377,7 +473,11 @@ def tx_batch(state: State, file, dry_run: bool) -> None:
     if not text:
         raise InvalidArgument("输入为空")
     try:
-        items = json.loads(text) if text.startswith("[") else [json.loads(line) for line in text.splitlines() if line.strip()]
+        items = (
+            json.loads(text)
+            if text.startswith("[")
+            else [json.loads(line) for line in text.splitlines() if line.strip()]
+        )
     except ValueError as e:
         raise InvalidArgument(f"JSON 解析失败: {e}") from None
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
@@ -413,7 +513,9 @@ def tx_batch(state: State, file, dry_run: bool) -> None:
             r = app.submit_tx(kind, payload, preview)
             results.append({"index": i, "id": r["id"], "transaction": r["transaction"]})
         except FeideeError as e:
-            raise type(e)(f"第 {i} 条提交失败: {e.message}", hint="此前的条目已成功提交，见 details.created", created=results) from e
+            raise type(e)(
+                f"第 {i} 条提交失败: {e.message}", hint="此前的条目已成功提交，见 details.created", created=results
+            ) from e
     output.emit_json({"created": len(results), "results": results})
 
 
@@ -425,13 +527,39 @@ def tx_batch(state: State, file, dry_run: bool) -> None:
 @click.option("--days", default=90, show_default=True, help="未给 --date 时向前搜索的天数")
 @click.option("--dry-run", is_flag=True)
 @pass_state
-def tx_update(state: State, tx_id, amount, category, account, to_account, to_amount, member, project, store, time_, memo, on, days, dry_run) -> None:
+def tx_update(
+    state: State,
+    tx_id,
+    amount,
+    category,
+    account,
+    to_account,
+    to_amount,
+    member,
+    project,
+    store,
+    time_,
+    memo,
+    on,
+    days,
+    dry_run,
+) -> None:
     """修改一条流水，只改动给出的字段。不能改交易类型。
 
     经典账本中 member/project/store 传 none 可清空（神象云账本暂不支持清空）。
     """
-    changes = dict(amount=amount, category=category, account=account, to_account=to_account, to_amount=to_amount,
-                   member=member, project=project, store=store, time=time_, memo=memo)
+    changes = dict(
+        amount=amount,
+        category=category,
+        account=account,
+        to_account=to_account,
+        to_amount=to_amount,
+        member=member,
+        project=project,
+        store=store,
+        time=time_,
+        memo=memo,
+    )
     output.emit_json(state.app.update_tx(tx_id, changes, models.parse_day(on) if on else None, days, dry_run=dry_run))
 
 
@@ -449,6 +577,7 @@ def tx_delete(state: State, tx_ids: tuple[str, ...], yes: bool, dry_run: bool) -
 
 # ======================= 报表 =======================
 
+
 @cli.group(context_settings=CTX)
 def report() -> None:
     """统计报表。"""
@@ -465,7 +594,9 @@ def report_monthly(state: State, year, from_year, to_year) -> None:
     begin = from_year or year or y
     end = to_year or year or (y if not from_year else max(from_year, y))
     data = state.app.report_monthly(begin, end)
-    show(state, data, (data["months"], [("month", "月份"), ("income", "收入"), ("payout", "支出"), ("balance", "结余")]))
+    show(
+        state, data, (data["months"], [("month", "月份"), ("income", "收入"), ("payout", "支出"), ("balance", "结余")])
+    )
 
 
 @report.command("category", context_settings=CTX)
@@ -502,18 +633,38 @@ def report_account(state: State, account, from_, to, month) -> None:
     """账户对账：某账户每日流入、流出（经典账本另有当日余额），只列出有发生额的日期。"""
     begin, end = date_range(from_, to, month)
     data = state.app.report_account(account, begin, end)
-    show(state, data, (data["days"], [("date", "日期"), ("inflow", "流入"), ("outflow", "流出"), ("day_change", "当日变动"),
-                                      ("balance", "余额")]))
+    show(
+        state,
+        data,
+        (
+            data["days"],
+            [
+                ("date", "日期"),
+                ("inflow", "流入"),
+                ("outflow", "流出"),
+                ("day_change", "当日变动"),
+                ("balance", "余额"),
+            ],
+        ),
+    )
 
 
 # ======================= 导出 / 原始接口 =======================
 
+
 @cli.command("export", context_settings=CTX)
-@click.option("--out", "out", type=click.Path(dir_okay=False, path_type=Path), help="保存路径，默认 ./feidee-<账本ID>-<范围>.xls(x)")
+@click.option(
+    "--out",
+    "out",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="保存路径，默认 ./feidee-<账本ID>-<范围>.xls(x)",
+)
 @click.option("--from", "from_", help="开始日期；不给日期范围时导出全部")
 @click.option("--to", help="结束日期")
 @click.option("--month", help="YYYY-MM / this / last")
-@click.option("--type", "ctype", type=click.Choice(["payout", "income", "transfer"]), help="只导出某类交易（需配合日期范围）")
+@click.option(
+    "--type", "ctype", type=click.Choice(["payout", "income", "transfer"]), help="只导出某类交易（需配合日期范围）"
+)
 @pass_state
 def export_cmd(state: State, out: Path | None, from_, to, month, ctype) -> None:
     """导出流水为 Excel，格式同随手记网页端导出。
@@ -535,14 +686,23 @@ def export_cmd(state: State, out: Path | None, from_, to, month, ctype) -> None:
 
 @cli.command("api", context_settings=CTX, short_help="直接调用随手记接口（探索/调试用）")
 @click.argument("path")
-@click.option("--method", "-X", type=click.Choice(["GET", "POST", "PATCH", "DELETE"], case_sensitive=False), default=None,
-              help="默认：经典接口 POST；--cloud 时有 --json 为 POST，否则 GET")
-@click.option("--data", "-d", "pairs", multiple=True, help="经典接口为表单参数，--cloud 时为查询参数；key=value，可多次")
+@click.option(
+    "--method",
+    "-X",
+    type=click.Choice(["GET", "POST", "PATCH", "DELETE"], case_sensitive=False),
+    default=None,
+    help="默认：经典接口 POST；--cloud 时有 --json 为 POST，否则 GET",
+)
+@click.option(
+    "--data", "-d", "pairs", multiple=True, help="经典接口为表单参数，--cloud 时为查询参数；key=value，可多次"
+)
 @click.option("--json", "json_body", help="--cloud 时的 JSON 请求体")
 @click.option("--cloud", is_flag=True, help="调用神象云接口 yun.feidee.net（自动签名，并带上当前神象云账本）")
 @click.option("--full", is_flag=True, help="非 JSON 响应时输出全文（默认截断到 4000 字符）")
 @pass_state
-def api_cmd(state: State, path: str, method: str | None, pairs: tuple[str, ...], json_body: str | None, cloud: bool, full: bool) -> None:
+def api_cmd(
+    state: State, path: str, method: str | None, pairs: tuple[str, ...], json_body: str | None, cloud: bool, full: bool
+) -> None:
     """直接调用随手记接口（探索/调试用），例如:
 
     \b
@@ -570,18 +730,28 @@ def api_cmd(state: State, path: str, method: str | None, pairs: tuple[str, ...],
     app.ensure_book()
     data = parse_kv(pairs)
     method = method.upper()
-    resp = app.client.request(method, path, data=data if method == "POST" else None, params=data if method == "GET" else None)
+    resp = app.client.request(
+        method, path, data=data if method == "POST" else None, params=data if method == "GET" else None
+    )
     text = resp.text
     try:
         parsed = jsonish.loads(text)
         output.emit_json({"status": resp.status_code, "url": resp.url, "data": parsed})
     except ValueError:
-        output.emit_json({"status": resp.status_code, "url": resp.url, "content_type": resp.headers.get("Content-Type"),
-                          "length": len(text), "text": text if full else text[:4000]})
+        output.emit_json(
+            {
+                "status": resp.status_code,
+                "url": resp.url,
+                "content_type": resp.headers.get("Content-Type"),
+                "length": len(text),
+                "text": text if full else text[:4000],
+            }
+        )
 
 
 # ======================= 通用选项 =======================
 # -o / -b 既可写在子命令前，也可写在子命令后（Agent 往往把它们放在末尾）
+
 
 def _set_fmt(ctx: click.Context, _param: click.Parameter, value: str | None) -> None:
     if value:
@@ -598,9 +768,18 @@ def _add_common_options(cmd: click.Command) -> None:
         for sub in cmd.commands.values():
             _add_common_options(sub)
         return
-    cmd.params.append(click.Option(["--output", "-o", "common_output"], type=click.Choice(["json", "table"]), expose_value=False,
-                                   callback=_set_fmt, help="输出格式 json / table"))
-    cmd.params.append(click.Option(["--book", "-b", "common_book"], expose_value=False, callback=_set_book, help="账本名称或 ID"))
+    cmd.params.append(
+        click.Option(
+            ["--output", "-o", "common_output"],
+            type=click.Choice(["json", "table"]),
+            expose_value=False,
+            callback=_set_fmt,
+            help="输出格式 json / table",
+        )
+    )
+    cmd.params.append(
+        click.Option(["--book", "-b", "common_book"], expose_value=False, callback=_set_book, help="账本名称或 ID")
+    )
 
 
 for _cmd in cli.commands.values():
@@ -608,6 +787,7 @@ for _cmd in cli.commands.values():
 
 
 # ======================= 入口 =======================
+
 
 def main(argv: list[str] | None = None) -> None:
     try:
@@ -628,4 +808,3 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(e.exit_code)
     except KeyboardInterrupt:
         sys.exit(130)
-

@@ -21,6 +21,7 @@ def _text(el: Tag) -> str:
 
 # ---------- SSO 自动提交表单 ----------
 
+
 def auto_submit_form(html: str, base_url: str) -> tuple[str, str, dict[str, str]] | None:
     """识别 ``<body onload="document.forms[0].submit()">`` 形式的跳转页，返回 (method, action, data)。"""
     if "forms[0].submit()" not in html:
@@ -45,6 +46,7 @@ def looks_like_login_page(html: str) -> bool:
 
 # ---------- 账本 ----------
 
+
 def parse_books(html: str) -> list[dict[str, Any]]:
     """从 /report_index.do 页面解析账本列表。"""
     doc = soup(html)
@@ -60,7 +62,9 @@ def parse_books(html: str) -> list[dict[str, Any]]:
             continue
         seen.add(bid)
         classes = " ".join(li.get("class") or [])
-        books.append({"id": bid, "name": name, "current": bool(re.search(r"\b(cur|current|on|active|selected)\b", classes))})
+        books.append(
+            {"id": bid, "name": name, "current": bool(re.search(r"\b(cur|current|on|active|selected)\b", classes))}
+        )
     return books
 
 
@@ -153,6 +157,7 @@ def _parse_id_names(doc: BeautifulSoup, zone: str) -> list[dict[str, Any]]:
 
 
 # ---------- 数据导出 ----------
+
 
 def find_export_link(html: str, base_url: str) -> str | None:
     """数据导入导出页上有两个「web版」链接，导出那个带 m=exportAll。"""

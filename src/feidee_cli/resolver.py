@@ -15,13 +15,22 @@ from typing import Any
 from .errors import Ambiguous, NotFound
 
 KIND_LABEL = {
-    "category": "科目", "account": "账户", "member": "成员", "project": "项目", "store": "商家", "book": "账本",
+    "category": "科目",
+    "account": "账户",
+    "member": "成员",
+    "project": "项目",
+    "store": "商家",
+    "book": "账本",
 }
 
 
 LIST_COMMAND = {
-    "category": "feidee categories", "account": "feidee accounts", "member": "feidee members",
-    "project": "feidee projects", "store": "feidee stores", "book": "feidee books list",
+    "category": "feidee categories",
+    "account": "feidee accounts",
+    "member": "feidee members",
+    "project": "feidee projects",
+    "store": "feidee stores",
+    "book": "feidee books list",
 }
 
 
@@ -34,8 +43,9 @@ def _brief(item: dict[str, Any]) -> dict[str, Any]:
     return {k: item[k] for k in keys if item.get(k) is not None}
 
 
-def resolve(kind: str, query: str | int, items: list[dict[str, Any]], *, cat_type: str | None = None,
-            leaf_only: bool = False) -> dict[str, Any]:
+def resolve(
+    kind: str, query: str | int, items: list[dict[str, Any]], *, cat_type: str | None = None, leaf_only: bool = False
+) -> dict[str, Any]:
     label = KIND_LABEL.get(kind, kind)
     pool = items
     if kind == "category" and cat_type:
@@ -82,7 +92,11 @@ def resolve(kind: str, query: str | int, items: list[dict[str, Any]], *, cat_typ
         fuzzy = [i for i in fuzzy if i.get("is_leaf", True)] or fuzzy
     raise NotFound(
         f"找不到{label}「{q}」",
-        hint=f"用 `{LIST_COMMAND.get(kind, 'feidee meta')}` 查看可用{label}" if not fuzzy else "从候选中选择后用 ID 或准确名称重试",
+        hint=(
+            f"用 `{LIST_COMMAND.get(kind, 'feidee meta')}` 查看可用{label}"
+            if not fuzzy
+            else "从候选中选择后用 ID 或准确名称重试"
+        ),
         kind=kind,
         query=q,
         candidates=[_brief(i) for i in fuzzy[:10]],

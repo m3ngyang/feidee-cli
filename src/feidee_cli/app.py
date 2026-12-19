@@ -38,7 +38,9 @@ class App:
         self.client = client or FeideeClient(self.store)
         self.cloud = CloudClient(self.client.http, self.store)
         cfg = self.store.load_config()
-        self.book_query: str | None = book or os.environ.get("FEIDEE_BOOK") or (str(cfg["book_id"]) if cfg.get("book_id") else None)
+        self.book_query: str | None = (
+            book or os.environ.get("FEIDEE_BOOK") or (str(cfg["book_id"]) if cfg.get("book_id") else None)
+        )
         self._book_id: int | None = None
         self._meta: dict[str, Any] | None = None
         self._selected: Any = _UNSET
@@ -66,8 +68,15 @@ class App:
             output.event("warning", message=f"经典账本列表获取失败: {e.message}")
         try:
             for b in self.cloud.list_books():
-                cloud.append({"id": str(b["id"]), "name": models.text(b.get("name")), "kind": "cloud", "current": False,
-                              "currency": (b.get("currency") or {}).get("code")})
+                cloud.append(
+                    {
+                        "id": str(b["id"]),
+                        "name": models.text(b.get("name")),
+                        "kind": "cloud",
+                        "current": False,
+                        "currency": (b.get("currency") or {}).get("code"),
+                    }
+                )
         except FeideeError as e:
             errors.append(e)
             output.event("warning", message=f"神象云账本列表获取失败: {e.message}")
@@ -150,7 +159,9 @@ class App:
         """从经典网页版读取服务端当前账本（不切换）。确认不了就报错，绝不在未确认的账本上写入。"""
         current = next((b["id"] for b in self.client.list_books() if b.get("current")), None)
         if current is None:
-            raise ApiError("无法确认经典网页版的当前账本，已取消操作", hint="用 -b 指定账本，或用 `feidee books use` 设置默认账本")
+            raise ApiError(
+                "无法确认经典网页版的当前账本，已取消操作", hint="用 -b 指定账本，或用 `feidee books use` 设置默认账本"
+            )
         self.store.update_session(server_book_id=current)
         return current
 
@@ -186,7 +197,13 @@ class App:
         return meta
 
     def lookup(self, kind: str, query: str, **kw: Any) -> dict[str, Any]:
-        plural = {"category": "categories", "account": "accounts", "member": "members", "project": "projects", "store": "stores"}[kind]
+        plural = {
+            "category": "categories",
+            "account": "accounts",
+            "member": "members",
+            "project": "projects",
+            "store": "stores",
+        }[kind]
         try:
             return resolve(kind, query, self.meta()[plural], **kw)
         except NotFound:
@@ -201,7 +218,11 @@ class App:
             item = self.lookup(kind, q)
             ids.append(item["id"])
             if kind == "category" and not item.get("is_leaf", True):
-                ids += [c["id"] for c in self.meta()["categories"] if c.get("parent_id") == item["id"] and c["type"] == item["type"]]
+                ids += [
+                    c["id"]
+                    for c in self.meta()["categories"]
+                    if c.get("parent_id") == item["id"] and c["type"] == item["type"]
+                ]
         return ",".join(str(i) for i in dict.fromkeys(ids))
 
     def store_names(self) -> dict[int, str]:
@@ -227,15 +248,40 @@ class App:
                 yield info, None  # 让调用方拿到汇总信息，即便没有流水
             page += 1
 
-    def list_tx(self, begin: date, end: date, *, types: tuple[str, ...] = (), categories: tuple[str, ...] = (),
-                accounts: tuple[str, ...] = (), members: tuple[str, ...] = (), projects: tuple[str, ...] = (),
-                stores: tuple[str, ...] = (), keyword: str | None = None, limit: int | None = None,
-                sort: str = "time", ascending: bool = False, extra: dict[str, str] | None = None) -> dict[str, Any]:
+    def list_tx(
+        self,
+        begin: date,
+        end: date,
+        *,
+        types: tuple[str, ...] = (),
+        categories: tuple[str, ...] = (),
+        accounts: tuple[str, ...] = (),
+        members: tuple[str, ...] = (),
+        projects: tuple[str, ...] = (),
+        stores: tuple[str, ...] = (),
+        keyword: str | None = None,
+        limit: int | None = None,
+        sort: str = "time",
+        ascending: bool = False,
+        extra: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         cb = self.cloud_book()
         if cb:
-            return cb.list_tx(begin, end, types=types, categories=categories, accounts=accounts, members=members,
-                              projects=projects, stores=stores, keyword=keyword, limit=limit, sort=sort,
-                              ascending=ascending, extra=extra)
+            return cb.list_tx(
+                begin,
+                end,
+                types=types,
+                categories=categories,
+                accounts=accounts,
+                members=members,
+                projects=projects,
+                stores=stores,
+                keyword=keyword,
+                limit=limit,
+                sort=sort,
+                ascending=ascending,
+                extra=extra,
+            )
         book_id = self.ensure_book()
         filters: dict[str, Any] = {
             "cids": self._ids("category", categories),
@@ -258,8 +304,11 @@ class App:
         truncated = False
         for info, raw in self.iter_raw(begin, end, filters):
             if not server_summary:
-                server_summary = {"income": models.money(info.get("income")), "payout": models.money(info.get("payout")),
-                                  "currency": info.get("symbol")}
+                server_summary = {
+                    "income": models.money(info.get("income")),
+                    "payout": models.money(info.get("payout")),
+                    "currency": info.get("symbol"),
+                }
             if raw is None:
                 continue
             tx = models.normalize_tally(raw, names)
@@ -324,7 +373,10 @@ class App:
             "time": models.web_time(when),
             "price": _fmt_amount(amount),
             "memo": str(spec.get("memo") or ""),
-            "category": "0", "store": "0", "project": "0", "member": "0",
+            "category": "0",
+            "store": "0",
+            "project": "0",
+            "member": "0",
         }
         if kind == "transfer":
             if not spec.get("account") or not spec.get("to_account"):
@@ -337,7 +389,10 @@ class App:
             preview["account"], preview["to_account"] = _ref(out_acc), _ref(in_acc)
         else:
             if not spec.get("category"):
-                raise InvalidArgument(f"{'支出' if kind == 'payout' else '收入'}需要 --category", hint="用 `feidee categories --type %s` 查看" % kind)
+                raise InvalidArgument(
+                    f"{'支出' if kind == 'payout' else '收入'}需要 --category",
+                    hint="用 `feidee categories --type %s` 查看" % kind,
+                )
             if not spec.get("account"):
                 raise InvalidArgument("需要 --account", hint="用 `feidee accounts` 查看")
             cat = self.lookup("category", str(spec["category"]), cat_type=kind, leaf_only=True)
@@ -362,8 +417,13 @@ class App:
         book_id = self.ensure_book(for_write=not dry_run)
         kind, form, preview = self.build_tx(spec)
         if dry_run:
-            return {"dry_run": True, "book_id": book_id, "book_kind": "classic", "transaction": preview,
-                    "request": {"endpoint": f"/tally/{kind}.rmi", "form": form}}
+            return {
+                "dry_run": True,
+                "book_id": book_id,
+                "book_kind": "classic",
+                "transaction": preview,
+                "request": {"endpoint": f"/tally/{kind}.rmi", "form": form},
+            }
         return self.submit_tx(kind, form, preview)
 
     def submit_tx(self, kind: str, payload: dict[str, Any], preview: dict[str, Any]) -> dict[str, Any]:
@@ -378,11 +438,23 @@ class App:
         new_ids = _created_ids(parsed, text)
         if not new_ids:
             raise ApiError("记账接口未返回成功标志", body=text[:500], request=form)
-        return {"created": True, "book_id": book_id, "book_kind": "classic", "id": new_ids.get("id") or new_ids.get("outId"),
-                "ids": new_ids, "transaction": preview}
+        return {
+            "created": True,
+            "book_id": book_id,
+            "book_kind": "classic",
+            "id": new_ids.get("id") or new_ids.get("outId"),
+            "ids": new_ids,
+            "transaction": preview,
+        }
 
-    def update_tx(self, tx_id: int | str, changes: dict[str, Any], on: date | None = None, days_back: int = 90,
-                  dry_run: bool = False) -> dict[str, Any]:
+    def update_tx(
+        self,
+        tx_id: int | str,
+        changes: dict[str, Any],
+        on: date | None = None,
+        days_back: int = 90,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
         cb = self.cloud_book()
         if cb:
             return cb.update_tx(str(tx_id), changes, on, days_back, dry_run=dry_run)
@@ -438,7 +510,12 @@ class App:
         if not changed:
             raise InvalidArgument("没有需要修改的字段")
         if dry_run:
-            return {"dry_run": True, "before": before, "changes": changed, "request": {"endpoint": f"/tally/{kind}.rmi", "form": form}}
+            return {
+                "dry_run": True,
+                "before": before,
+                "changes": changed,
+                "request": {"endpoint": f"/tally/{kind}.rmi", "form": form},
+            }
         text, parsed = self.client.update_tally(kind, form)
         _raise_for_tally_result(parsed, text, form)
         if not (isinstance(parsed, dict) and str(parsed.get("result")).lower() == "ok"):
@@ -453,8 +530,13 @@ class App:
         if dry_run:
             # 预览与真正删除指向同一个账本：指定了账本就切到它，否则读取服务端当前账本（不切换、不删除）
             book_id = self.ensure_book() if self.selected_book() else self.live_classic_current()
-            return {"dry_run": True, "book_id": book_id, "book_kind": "classic", "ids": ids,
-                    "request": {"endpoint": "/tally/new.rmi", "form": {"opt": "batchDel", "ids": ",".join(map(str, ids))}}}
+            return {
+                "dry_run": True,
+                "book_id": book_id,
+                "book_kind": "classic",
+                "ids": ids,
+                "request": {"endpoint": "/tally/new.rmi", "form": {"opt": "batchDel", "ids": ",".join(map(str, ids))}},
+            }
         self.ensure_book(for_write=True)
         resp = self.client.delete_tallies(ids)
         result = resp.get("result") if isinstance(resp, dict) else None
@@ -469,7 +551,6 @@ class App:
             out["warning"] = "实际删除条数与请求不一致，部分 ID 可能不存在或不属于当前账本"
         return out
 
-
     # ================= 报表 / 导出 =================
 
     def report_monthly(self, begin_year: int, end_year: int) -> dict[str, Any]:
@@ -479,17 +560,32 @@ class App:
         book_id = self.ensure_book()
         rows = models.normalize_year_sum(self.client.year_sum(begin_year, end_year))
         rows = [r for r in rows if begin_year <= int(r["month"][:4]) <= end_year]
-        return {"from_year": begin_year, "to_year": end_year, "book_id": book_id, "months": rows,
-                "totals": {"income": round(sum(r["income"] for r in rows), 2), "payout": round(sum(r["payout"] for r in rows), 2)}}
+        return {
+            "from_year": begin_year,
+            "to_year": end_year,
+            "book_id": book_id,
+            "months": rows,
+            "totals": {
+                "income": round(sum(r["income"] for r in rows), 2),
+                "payout": round(sum(r["payout"] for r in rows), 2),
+            },
+        }
 
-    def report_category(self, begin: date, end: date, ctype: str = "all", extra: dict[str, str] | None = None) -> dict[str, Any]:
+    def report_category(
+        self, begin: date, end: date, ctype: str = "all", extra: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         cb = self.cloud_book()
         if cb:
             return cb.report_category(begin, end, ctype)
         book_id = self.ensure_book()
-        raw = self.client.report("daily", beginDate=begin.strftime("%Y.%m.%d"), endDate=end.strftime("%Y.%m.%d"), **(extra or {}))
-        data: dict[str, Any] = {"range": {"from": begin.isoformat(), "to": end.isoformat()}, "book_id": book_id,
-                                **models.normalize_category_report(raw)}
+        raw = self.client.report(
+            "daily", beginDate=begin.strftime("%Y.%m.%d"), endDate=end.strftime("%Y.%m.%d"), **(extra or {})
+        )
+        data: dict[str, Any] = {
+            "range": {"from": begin.isoformat(), "to": end.isoformat()},
+            "book_id": book_id,
+            **models.normalize_category_report(raw),
+        }
         if ctype != "all":
             drop = "income" if ctype == "payout" else "payout"
             data.pop(drop)
@@ -513,15 +609,26 @@ class App:
         while page <= pages:
             if page > 100:
                 raise ApiError("对账结果超过 100 页，未完整读取", hint="缩小日期范围后重试")
-            raw = self.client.report("compare", cardId=acc["id"], beginDate=begin.strftime("%Y.%m.%d"),
-                                     endDate=end.strftime("%Y.%m.%d"), page=page)
+            raw = self.client.report(
+                "compare",
+                cardId=acc["id"],
+                beginDate=begin.strftime("%Y.%m.%d"),
+                endDate=end.strftime("%Y.%m.%d"),
+                page=page,
+            )
             r = models.lower_keys(raw) if isinstance(raw, dict) else {}
             pages = int(r.get("pagecount") or 1)
             rows += [models.normalize_compare_row(x) for x in r.get("list") or []]
             page += 1
-        return {"account": {"id": acc["id"], "name": acc["name"]}, "range": {"from": begin.isoformat(), "to": end.isoformat()},
-                "days": rows, "totals": {"inflow": round(sum(r["inflow"] for r in rows), 2),
-                                         "outflow": round(sum(r["outflow"] for r in rows), 2)}}
+        return {
+            "account": {"id": acc["id"], "name": acc["name"]},
+            "range": {"from": begin.isoformat(), "to": end.isoformat()},
+            "days": rows,
+            "totals": {
+                "inflow": round(sum(r["inflow"] for r in rows), 2),
+                "outflow": round(sum(r["outflow"] for r in rows), 2),
+            },
+        }
 
     def export(self, begin: date | None, end: date | None, ctype: str | None = None) -> tuple[bytes, str, str]:
         """返回 (文件内容, 建议扩展名, 范围描述)。"""
@@ -552,7 +659,10 @@ def prevalidate_tx(spec: dict[str, Any]) -> None:
             raise InvalidArgument("转账需要 --account（转出）和 --to-account（转入）")
     else:
         if not spec.get("category"):
-            raise InvalidArgument(f"{'支出' if kind == 'payout' else '收入'}需要 --category", hint=f"用 `feidee categories --type {kind}` 查看")
+            raise InvalidArgument(
+                f"{'支出' if kind == 'payout' else '收入'}需要 --category",
+                hint=f"用 `feidee categories --type {kind}` 查看",
+            )
         if not spec.get("account"):
             raise InvalidArgument("需要 --account", hint="用 `feidee accounts` 查看")
     if spec.get("to_amount") not in (None, ""):
@@ -571,8 +681,15 @@ def _classic_id(v: int | str) -> int:
 def _match_keyword(tx: dict[str, Any], kw: str) -> bool:
     hay = " ".join(
         str(v.get("name") if isinstance(v, dict) else v or "")
-        for v in (tx.get("memo"), tx.get("category"), tx.get("account"), tx.get("to_account"), tx.get("store"),
-                  tx.get("member"), tx.get("project"))
+        for v in (
+            tx.get("memo"),
+            tx.get("category"),
+            tx.get("account"),
+            tx.get("to_account"),
+            tx.get("store"),
+            tx.get("member"),
+            tx.get("project"),
+        )
     ).lower()
     return kw.lower() in hay
 
@@ -651,4 +768,3 @@ def date_range(from_: str | None, to: str | None, month: str | None) -> tuple[da
     if begin > end:
         raise InvalidArgument("开始日期晚于结束日期")
     return begin, end
-
