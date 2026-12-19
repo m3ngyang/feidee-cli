@@ -355,7 +355,7 @@ def build_plan(
 ) -> dict[str, Any]:
     if window < 0:
         raise InvalidArgument("--window 不能为负数")
-    if not 0 <= tolerance < 1:
+    if not 0 <= tolerance <= 1:
         raise InvalidArgument("--tolerance 应在 0 到 100 之间（百分比）")
     rows = normalize_rows(raw_rows, default_account)
     # 锁定账本，计划只能用在生成它的账本上。for_write=True 不写任何账本数据：未指定经典账本时，

@@ -816,3 +816,13 @@ def test_recovery_snapshot_does_not_reach_today(tmp_path, monkeypatch):
     plan = plan_of(app, [{"date": "2024-03-05", "amount": 50, "category": "交通"}])
     apply(app, plan, tmp_path / "p.json", accept={"add"})
     assert max(end for _, end in calls) <= date(2024, 3, 20)  # 只扫计划范围，不扫到今天
+
+
+@pytest.mark.parametrize("tolerance, ok", [(0, True), (1, True), (-0.01, False), (1.01, False)])
+def test_tolerance_bounds_match_the_documented_range(tolerance, ok):
+    app = FakeApp([tx("amt", "2026-12-10", 140.0)])
+    if ok:
+        plan_of(app, [{"date": "2026-12-10", "amount": 145}], tolerance=tolerance)
+    else:
+        with pytest.raises(InvalidArgument):
+            plan_of(app, [{"date": "2026-12-10", "amount": 145}], tolerance=tolerance)
