@@ -1,4 +1,4 @@
-.PHONY: install test format lint build clean
+.PHONY: install test format lint build sync-skill clean
 
 install:
 	pip install -e ".[dev]"
@@ -11,6 +11,9 @@ format:
 
 lint:
 	black --check .
+
+sync-skill:
+	cp skills/feidee/SKILL.md src/feidee_cli/skill_data/SKILL.md
 
 build:
 	rm -rf dist/

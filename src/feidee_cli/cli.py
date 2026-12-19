@@ -17,6 +17,7 @@ from typing import Any
 import click
 
 from . import __version__, models, output
+from . import skill as skill_mod
 from .app import App, date_range, parse_kv
 from .errors import Ambiguous, FeideeError, InvalidArgument, NotFound
 
@@ -669,6 +670,77 @@ def report_account(state: State, account, from_, to, month) -> None:
     )
 
 
+# ======================= Agent Skill =======================
+
+
+@cli.group(context_settings=CTX)
+def skill() -> None:
+    """安装给 AI Agent 用的使用说明（Agent Skill），支持 Claude Code、Codex、Cursor、Gemini CLI、Copilot 等。
+
+    \b
+    默认装到两个位置，覆盖绝大多数 agent：
+      ~/.claude/skills/feidee   Claude Code
+      ~/.agents/skills/feidee   Agent Skills 通用目录（Codex、Cursor、Gemini CLI、GitHub Copilot、OpenCode 等）
+    不支持 skill 的 agent：用 `feidee skill show` 把说明放进它的系统提示词或 AGENTS.md。
+    """
+
+
+def _skill_target_options(f):
+    f = click.option(
+        "--dir",
+        "directory",
+        type=click.Path(file_okay=False, path_type=Path),
+        help="装到指定的 skills 目录（skill 放在其下的 feidee/），忽略 --agent / --project",
+    )(f)
+    f = click.option("--project", is_flag=True, help="装到当前目录（项目级）的 .claude/skills 和 .agents/skills")(f)
+    f = click.option(
+        "--agent",
+        type=click.Choice(skill_mod.AGENT_CHOICES),
+        default="all",
+        show_default=True,
+        help="claude: 只装 Claude Code；agents: 只装通用目录；all: 两处都装",
+    )(f)
+    return f
+
+
+@skill.command("install", context_settings=CTX)
+@_skill_target_options
+@click.option("--force", is_flag=True, help="目标是符号链接时，替换为独立副本（不会改动链接指向的文件）")
+def skill_install(agent: str, project: bool, directory: Path | None, force: bool) -> None:
+    """安装或更新 skill。升级 feidee 后再运行一次即可让说明与 CLI 版本保持一致。"""
+    results = skill_mod.install(agent, project, directory, force)
+    output.emit_json(
+        {
+            "skill": skill_mod.NAME,
+            "version": __version__,
+            "results": results,
+            "note": "新开一个 agent 会话后生效",
+        }
+    )
+
+
+@skill.command("uninstall", context_settings=CTX)
+@_skill_target_options
+def skill_uninstall(agent: str, project: bool, directory: Path | None) -> None:
+    """卸载 skill。目录里有其他文件时保留不动；符号链接只删除链接本身。"""
+    output.emit_json({"skill": skill_mod.NAME, "results": skill_mod.uninstall(agent, project, directory)})
+
+
+@skill.command("status", context_settings=CTX)
+@_skill_target_options
+def skill_status(agent: str, project: bool, directory: Path | None) -> None:
+    """查看各位置是否已安装、是否与当前 CLI 版本一致（up_to_date / outdated / not_installed / symlink）。"""
+    output.emit_json(
+        {"skill": skill_mod.NAME, "version": __version__, "results": skill_mod.status(agent, project, directory)}
+    )
+
+
+@skill.command("show", context_settings=CTX)
+def skill_show() -> None:
+    """把 SKILL.md 原文打印到 stdout（Markdown，不是 JSON），可重定向到文件或贴进系统提示词。"""
+    click.echo(skill_mod.skill_text(), nl=False)
+
+
 # ======================= 导出 / 原始接口 =======================
 
 
@@ -803,7 +875,8 @@ def _add_common_options(cmd: click.Command) -> None:
 
 
 for _cmd in cli.commands.values():
-    _add_common_options(_cmd)
+    if _cmd.name != "skill":  # skill 子命令与账本、输出格式无关
+        _add_common_options(_cmd)
 
 
 # ======================= 入口 =======================
