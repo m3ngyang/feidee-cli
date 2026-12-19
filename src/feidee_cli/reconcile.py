@@ -817,7 +817,12 @@ def resolve_action(entry: dict[str, Any], accept: set[str]) -> dict[str, Any] | 
         if op == "match":
             return {"action": "match", "tx_id": tx_id, "append_memo": bool(d.get("append_memo"))}
         fields = d.get("fields")
-        if not isinstance(fields, list) or not fields or set(fields) - set(UPDATE_FIELDS):
+        if (
+            not isinstance(fields, list)
+            or not fields
+            or not all(isinstance(f, str) for f in fields)
+            or set(fields) - set(UPDATE_FIELDS)
+        ):
             raise InvalidArgument(
                 f"{where}的 update 需要明确的 fields", hint='从 amount / time / memo 中选，例如 ["amount"]'
             )
@@ -891,6 +896,18 @@ def apply_plan(
     for entry, action in actions:
         if action["action"] == "add":
             spec = action["transaction"]
+            bill_cur, acc_cur = _cur(entry["bill"].get("currency")), _cur(entry["account"].get("currency"))
+            if bill_cur and acc_cur and bill_cur != acc_cur and "amount" not in action.get("overrides", ()):
+                # 账单金额是 bill_cur，账户记的是 acc_cur：不能把账单金额原样记进去
+                errors.append(
+                    {
+                        "row": entry["bill"]["row"],
+                        "code": "INVALID_ARGUMENT",
+                        "message": f"账单币种 {bill_cur} 与账户币种 {acc_cur} 不同，补记需要给出 {acc_cur} 金额",
+                        "hint": 'decision 里写 {"add": {"amount": 账户币种的金额, ...}}',
+                    }
+                )
+                continue
             cross = _incoming_cross_currency(app, spec, entry["account"])
             if cross and "amount" not in action.get("overrides", ()) and "to_amount" not in spec:
                 errors.append(

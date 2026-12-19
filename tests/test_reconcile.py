@@ -746,3 +746,27 @@ def test_update_requires_explicit_fields(tmp_path):
     with pytest.raises(InvalidArgument) as e:
         apply(app, plan, tmp_path / "plan.json")
     assert "fields" in e.value.details["errors"][0]["message"] and not app.updated
+
+
+def test_adding_a_row_in_another_currency_needs_an_explicit_amount(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-05", "amount": 20, "currency": "USD", "description": "App Store"}])
+    assert statuses(plan) == ["mismatch"]  # 账单 USD，账户（招行）CNY
+    plan["rows"][0]["decision"] = {"add": {"category": "餐饮"}}
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, plan, tmp_path / "p.json")
+    assert "CNY" in e.value.details["errors"][0]["message"] and not app.submitted
+    plan = rec.load_plan(tmp_path / "p.json")
+    plan["rows"][0]["decision"] = {"add": {"category": "餐饮", "amount": 145.2}}
+    out = rec.apply_plan(app, plan, tmp_path / "p.json", accept=set())
+    assert out["counts"] == {"added": 1} and app.submitted[0]["amount"] == 145.2
+
+
+@pytest.mark.parametrize("fields", [[["amount"]], [{"a": 1}], [1], "amount"])
+def test_update_fields_must_be_a_list_of_names(tmp_path, fields):
+    app = FakeApp([tx("amt", "2026-12-10", 140.0)])
+    plan = plan_of(app, [{"date": "2026-12-10", "amount": 145.32}])
+    plan["rows"][0]["decision"] = {"update": "amt", "fields": fields}
+    with pytest.raises(InvalidArgument):
+        apply(app, plan, tmp_path / "plan.json")
+    assert not app.updated
