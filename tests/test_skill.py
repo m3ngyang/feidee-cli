@@ -383,3 +383,59 @@ def test_force_keeps_the_symlink_when_the_copy_cannot_be_written(capsys, fake_ho
         skills.chmod(0o755)
     assert code == 1 and (skills / "feidee").is_symlink()  # 失败时链接保持原样
     assert (target / "SKILL.md").read_text(encoding="utf-8") == "source"
+
+
+# ---------------- review: unreadable files, partial refresh, symlink restore ----------------
+
+
+def test_unreadable_skill_file_is_treated_conservatively(capsys, fake_home):
+    foreign = fake_home / ".agents/skills/feidee/SKILL.md"
+    foreign.parent.mkdir(parents=True)
+    foreign.write_bytes("另存为 UTF-16 的说明".encode("utf-16"))  # 不是 UTF-8
+    code, data = run_json(capsys, "skill", "status", "--agent", "agents")
+    assert code == 0 and data["results"][0]["state"] == "unmanaged" and data["results"][0]["unreadable"] is True
+    code, data = run_json(capsys, "skill", "install")
+    assert statuses(data) == {"claude": "installed", "agents": "skipped_unmanaged"}
+    assert foreign.read_bytes() == "另存为 UTF-16 的说明".encode("utf-16")
+
+
+@needs_permissions
+def test_auto_refresh_continues_past_a_failing_location(capsys, monkeypatch, fake_home):
+    run_json(capsys, "skill", "install")
+    new_text = upgrade(monkeypatch)
+    locked = fake_home / ".claude/skills/feidee"
+    locked.chmod(0o555)  # 无法在其中写临时文件
+    try:
+        events = any_command(capsys)
+    finally:
+        locked.chmod(0o755)
+    by_event = {e["event"]: e for e in events}
+    assert by_event["skill_updated"]["paths"] == [str(fake_home / ".agents/skills/feidee")]
+    failed = next(e for e in events if e["event"] == "warning" and "失败" in e["message"])
+    assert failed["paths"] == [str(locked)]
+    assert (fake_home / ".agents/skills/feidee/SKILL.md").read_text(encoding="utf-8") == new_text
+    assert any_command(capsys) == []  # 记录与 checked_version 已保存，不会每条命令都重试
+
+
+def test_failed_swap_restores_the_original_symlink(capsys, monkeypatch, fake_home, tmp_path):
+    import feidee_cli.skill as skill_mod
+
+    target = tmp_path / "repo-skill"
+    target.mkdir()
+    (target / "SKILL.md").write_text("source", encoding="utf-8")
+    link = fake_home / ".claude/skills/feidee"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    real_replace = os.replace
+
+    def flaky_replace(src, dst):
+        if Path(src).is_dir():  # 只让「目录换上」这一步失败，文件的原子写入照常
+            raise OSError("simulated failure")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(skill_mod.os, "replace", flaky_replace)
+    code, out, err = run(capsys, "skill", "install", "--agent", "claude", "--force")
+    assert code == 1 and link.is_symlink() and os.readlink(link) == str(target)
+    assert (target / "SKILL.md").read_text(encoding="utf-8") == "source"
+    assert [p.name for p in link.parent.iterdir()] == ["feidee"]  # 临时目录已清理

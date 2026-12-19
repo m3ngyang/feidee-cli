@@ -91,6 +91,12 @@ def _refresh_skill() -> None:
             "`feidee skill status` 查看，`feidee skill install --force` 覆盖",
             paths=result["modified"],
         )
+    if result.get("failed"):
+        output.event(
+            "warning",
+            message="这些位置的 feidee skill 自动更新失败（读写出错）；检查权限后运行 `feidee skill install` 重试",
+            paths=result["failed"],
+        )
 
 
 # ======================= auth =======================

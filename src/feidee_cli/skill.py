@@ -115,7 +115,11 @@ def _state(base: Path, path: Path, text: str, record: dict[str, Any] | None) -> 
     f = path / "SKILL.md"
     if not f.is_file():
         return {"state": "not_installed", **extra}
-    content = f.read_text(encoding="utf-8")
+    try:
+        content = f.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        # 读不了（权限、非 UTF-8 等）：按「不是 feidee 装的原样」处理，绝不自动覆盖
+        return {"state": "modified" if record else "unmanaged", "unreadable": True, **extra}
     if content == text:
         return {"state": "up_to_date", **extra}
     if record and record.get("sha256") == _sha(content):
@@ -243,14 +247,23 @@ def install(
 
 
 def _replace_symlink_with_copy(path: Path, text: str) -> None:
-    """--force 且 skill 目录本身是链接：先在旁边建好新副本，再删除链接并换上，写入失败时链接保持原样。"""
+    """--force 且 skill 目录本身是链接：先在旁边建好新副本，再删除链接并换上；任何一步失败都恢复原链接。"""
+    link_target = os.readlink(path)
     tmp_dir = Path(tempfile.mkdtemp(dir=path.parent, prefix=f".{path.name}.", suffix=".new"))
     try:
         _write_atomic(tmp_dir / "SKILL.md", text)
         os.chmod(tmp_dir, 0o755)
-        path.unlink()  # 只删除链接本身，不碰链接指向的文件
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    path.unlink()  # 只删除链接本身，不碰链接指向的文件
+    try:
         os.replace(tmp_dir, path)
     except BaseException:
+        try:
+            os.symlink(link_target, path)  # 换上失败：把原链接放回去
+        except OSError:
+            pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
 
@@ -314,31 +327,43 @@ def auto_refresh(store: Store | None = None) -> dict[str, list[str]]:
     """CLI 升级后第一次运行时调用：把 feidee 装的、未被改动的旧版本说明静默更新为当前版本。
 
     每个 CLI 版本只检查一次（记录在 checked_version），平时只读一个小 JSON 文件。
-    返回 {"updated": [...], "modified": [...]}：后者是被本地修改过、因此未覆盖的位置。
+    返回 {"updated": [...], "modified": [...], "failed": [...]}：
+    modified 是被本地修改过（或读不了）、因此未覆盖的位置；failed 是读写出错的位置（可稍后 `feidee skill install` 重试）。
+    单个位置出错不影响其余位置，安装记录与 checked_version 总会保存。
     """
     store = store or Store()
     data = store.load_skill_installs()
     version = current_version()
     records = data.get("installs") or {}
     if not records or data.get("checked_version") == version:
-        return {"updated": [], "modified": []}
+        return {"updated": [], "modified": [], "failed": []}
     text = skill_text()
     updated: list[str] = []
     modified: list[str] = []
-    for key, record in list(records.items()):
-        path = Path(key)
-        f = path / "SKILL.md"
-        if path.is_symlink() or not f.is_file():
-            continue
-        content = f.read_text(encoding="utf-8")
-        if content == text:
-            _remember(records, path, text)
-        elif record.get("sha256") == _sha(content):
-            _write_atomic(f, text)
-            _remember(records, path, text)
-            updated.append(str(path))
-        else:
-            modified.append(str(path))
-    data["checked_version"] = version
-    store.save_skill_installs(data)
-    return {"updated": updated, "modified": modified}
+    failed: list[str] = []
+    try:
+        for key, record in list(records.items()):
+            path = Path(key)
+            f = path / "SKILL.md"
+            try:
+                if path.is_symlink() or not f.is_file():
+                    continue
+                try:
+                    content = f.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    modified.append(str(path))
+                    continue
+                if content == text:
+                    _remember(records, path, text)
+                elif record.get("sha256") == _sha(content):
+                    _write_atomic(f, text)
+                    _remember(records, path, text)
+                    updated.append(str(path))
+                else:
+                    modified.append(str(path))
+            except OSError:
+                failed.append(str(path))
+        data["checked_version"] = version
+    finally:
+        store.save_skill_installs(data)
+    return {"updated": updated, "modified": modified, "failed": failed}
