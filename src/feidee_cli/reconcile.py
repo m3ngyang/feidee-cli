@@ -665,14 +665,24 @@ def load_plan(path: str | Path) -> dict[str, Any]:
     except (TypeError, KeyError, ValueError):
         raise InvalidArgument(f"计划文件 {p} 的日期范围无效", hint=regen) from None
     for i, entry in enumerate(plan["rows"], start=1):
+        bill = entry.get("bill") if isinstance(entry, dict) else None
+        try:
+            date.fromisoformat(bill["date"])
+            valid_bill = (
+                isinstance(bill["row"], int)
+                and isinstance(bill["amount"], (int, float))
+                and not isinstance(bill["amount"], bool)
+                and bill["amount"] != 0
+            )
+        except (TypeError, KeyError, ValueError):
+            valid_bill = False
         ok = (
-            isinstance(entry, dict)
+            valid_bill
             and isinstance(entry.get("key"), str)
-            and isinstance(entry.get("bill"), dict)
-            and isinstance(entry["bill"].get("row"), int)
             and isinstance(entry.get("account"), dict)
             and entry["account"].get("id") is not None
             and entry.get("status") in ("matched", "to_add", "mismatch", "ambiguous")
+            and (entry["status"] != "matched" or isinstance(entry.get("match"), dict) and "id" in entry["match"])
         )
         if not ok:
             raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)
@@ -897,9 +907,15 @@ def apply_plan(
     add_targets = {e["key"]: _targets(built[e["key"]][2]) for e, a in actions if a["action"] == "add"}
     if add_targets:
         rng = plan["range"]
-        span_end = max(date.fromisoformat(rng["to"]), models.now_cn().date())
+        # 覆盖计划范围、今天，以及每笔补记实际的日期（decision 可能改了 time）
+        days = [date.fromisoformat(rng["from"]), date.fromisoformat(rng["to"]), models.now_cn().date()]
+        for key in add_targets:
+            try:
+                days.append(date.fromisoformat(str(built[key][2].get("time") or "")[:10]))
+            except ValueError:
+                pass
         all_targets = sorted(set().union(*add_targets.values()))
-        snapshot = Ledger(app).transactions(all_targets, date.fromisoformat(rng["from"]), span_end)
+        snapshot = Ledger(app).transactions(all_targets, min(days), max(days))
     claimed = set(owner)
 
     results = []

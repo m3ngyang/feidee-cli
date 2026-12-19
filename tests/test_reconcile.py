@@ -695,6 +695,9 @@ def test_a_decision_must_have_exactly_one_operation(tmp_path):
         lambda p: p["rows"][0].pop("key"),
         lambda p: p["rows"][0]["bill"].pop("row"),
         lambda p: p["rows"].append("junk"),
+        lambda p: p["rows"][0]["bill"].pop("date"),
+        lambda p: p["rows"][0]["bill"].update({"amount": "35"}),
+        lambda p: p["rows"][0].pop("match"),
     ],
 )
 def test_malformed_plans_are_rejected(tmp_path, breakage):
@@ -704,3 +707,16 @@ def test_malformed_plans_are_rejected(tmp_path, breakage):
     rec.save_plan(path, plan)
     with pytest.raises(InvalidArgument):
         rec.load_plan(path)
+
+
+def test_retry_finds_an_add_whose_date_was_moved_outside_the_plan_range(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-05", "amount": 50, "category": "交通", "description": "地铁"}])
+    plan["rows"][0]["decision"] = {"add": {"time": "2026-10-01 09:00"}}  # 远在计划范围之外
+    path = tmp_path / "plan.json"
+    app.fail_after_submit = True
+    with pytest.raises(NetworkError):
+        apply(app, plan, path)
+    app.fail_after_submit = False
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept=set())
+    assert out["counts"] == {"already_present": 1} and len(app.submitted) == 1
