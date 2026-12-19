@@ -1,5 +1,7 @@
 # feidee-cli
 
+[![CI](https://github.com/m3ngyang/feidee-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/m3ngyang/feidee-cli/actions/workflows/ci.yml)
+
 随手记（[sui.com](https://www.sui.com)，飞德 Feidee）的非官方命令行工具，**为 AI Agent 设计**：
 
 - 默认输出 JSON，错误也是结构化 JSON + 稳定的退出码；
@@ -221,10 +223,22 @@ store.py     ~/.config/feidee-cli 下的会话、配置、缓存
 ## 开发
 
 ```bash
-.venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest -q          # 离线测试，用 responses 模拟 sui.com
-feidee -v tx list            # -v 打印 HTTP 调试日志
+python3 -m venv .venv && source .venv/bin/activate
+make install                 # pip install -e '.[dev]'（含 pytest、responses、black）
+make test                    # 离线测试，用 responses 模拟 sui.com / yun.feidee.net
+make lint                    # black --check（行宽 120，见 pyproject.toml）
+make format                  # black 格式化
+pre-commit install           # 可选：提交前自动跑 black
+feidee -v tx list            # -v 打印 HTTP 调试日志（已脱敏）
 ```
+
+CI（`.github/workflows/ci.yml`）在 push 到 main 和每个 PR 上运行：
+
+| Job | 内容 |
+|---|---|
+| `lint` | `black --check .`（black 24.8.0） |
+| `unit-test` | Python 3.10 / 3.11 / 3.12 / 3.13 上运行 `pytest`，并冒烟测试 `feidee --help` |
+| `pr-agent` | 用 [PR-Agent](https://github.com/qodo-ai/pr-agent) 自动 describe / review / improve PR。需要在仓库 Settings → Secrets and variables → Actions 配置 secret `PR_AGENT_KEY` 和 variables `PR_AGENT_API`、`PR_AGENT_MODEL`、`PR_AGENT_MAX_TOKENS`；未配置时自动跳过 |
 
 参考：[go-http/feidee](https://github.com/go-http/feidee)（Go 版经典账本 API 的早期实现）、
 [HADB/feidee-auto-bot](https://github.com/HADB/feidee-auto-bot)（神象云记账接口的用法）。

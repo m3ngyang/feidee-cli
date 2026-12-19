@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: pyproject.toml
+      - name: Install black
+        run: pip install black==24.8.0
+      - name: Check code format
+        run: black --check .
+
+  unit-test:
+    needs: lint
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # pyproject 声明 requires-python >= 3.10，覆盖所有受支持的版本
+        python-version: ['3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: 'pip'
+          cache-dependency-path: pyproject.toml
+      - name: Install dependencies
+        run: pip install -e '.[dev]'
+      - name: Run unit tests
+        # 测试全部离线：sui.com / yun.feidee.net 由 responses 模拟，不需要账号或网络
+        run: pytest tests/
+      - name: Smoke test CLI entry point
+        run: feidee --help
+
+  pr-agent:
+    needs: unit-test
+    runs-on: ubuntu-latest
+    # 需要在仓库 Settings → Secrets and variables → Actions 中配置：
+    #   secret: PR_AGENT_KEY；variables: PR_AGENT_API、PR_AGENT_MODEL、PR_AGENT_MAX_TOKENS
+    # 未配置时，以及来自 fork 的 PR（拿不到 secret）时跳过，不会让 CI 失败
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && vars.PR_AGENT_MODEL != ''
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    container:
+      image: codiumai/pr-agent:latest
+    steps:
+      - name: Run PR Agent
+        run: |
+          cd /app
+          PR_URL="${{ github.event.pull_request.html_url }}"
+
+          run_pr_agent() {
+            local cmd="$1"
+            local log
+            log=$(mktemp)
+            python -m pr_agent.cli --pr_url="$PR_URL" "$cmd" 2>&1 | tee "$log"
+            # pr_agent exits 0 even on failure; detect errors from log output
+            if grep -qE "\| ERROR +\|" "$log"; then
+              echo "::error::pr_agent '$cmd' failed (see ERROR lines above)"
+              return 1
+            fi
+          }
+
+          run_pr_agent describe
+          run_pr_agent review
+          run_pr_agent improve
+        env:
+          CONFIG__GIT_PROVIDER: "github"
+          GITHUB__USER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI__API_BASE: ${{ vars.PR_AGENT_API }}
+          OPENAI__KEY: ${{ secrets.PR_AGENT_KEY }}
+          CONFIG__MODEL: "openai/${{ vars.PR_AGENT_MODEL }}"
+          CONFIG__FALLBACK_MODELS: "[]"
+          CONFIG__CUSTOM_MODEL_MAX_TOKENS: ${{ vars.PR_AGENT_MAX_TOKENS }}
+          CONFIG__MAX_MODEL_TOKENS: ${{ vars.PR_AGENT_MAX_TOKENS }}

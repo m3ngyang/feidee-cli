@@ -14,9 +14,15 @@ CN_TZ = timezone(timedelta(hours=8), "Asia/Shanghai")
 TYPE_NAMES = {1: "payout", 2: "transfer", 5: "income"}
 TYPE_CODES = {v: k for k, v in TYPE_NAMES.items()}
 TYPE_ALIASES = {
-    "payout": "payout", "expense": "payout", "out": "payout", "支出": "payout",
-    "income": "income", "in": "income", "收入": "income",
-    "transfer": "transfer", "转账": "transfer",
+    "payout": "payout",
+    "expense": "payout",
+    "out": "payout",
+    "支出": "payout",
+    "income": "income",
+    "in": "income",
+    "收入": "income",
+    "transfer": "transfer",
+    "转账": "transfer",
 }
 
 
@@ -28,6 +34,7 @@ def norm_type(value: str) -> str:
 
 
 # ---------------- 时间 ----------------
+
 
 def now_cn() -> datetime:
     return datetime.now(CN_TZ)
@@ -68,7 +75,7 @@ def parse_month(value: Any) -> tuple[date, date]:
         if not 1 <= m <= 12:
             raise InvalidArgument(f"月份无效: {value}", hint="格式 YYYY-MM，月份 1-12")
     start = date(y, m, 1)
-    end = (date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1))
+    end = date(y + (m == 12), m % 12 + 1, 1) - timedelta(days=1)
     return start, end
 
 
@@ -104,12 +111,20 @@ def _date_from_info(info: Any) -> datetime | None:
     if info.get("time"):
         return datetime.fromtimestamp(int(info["time"]) / 1000, CN_TZ)
     if "year" in info:
-        return datetime(1900 + int(info["year"]), int(info["month"]) + 1, int(info["date"]),
-                        int(info.get("hours", 0)), int(info.get("minutes", 0)), int(info.get("seconds", 0)), tzinfo=CN_TZ)
+        return datetime(
+            1900 + int(info["year"]),
+            int(info["month"]) + 1,
+            int(info["date"]),
+            int(info.get("hours", 0)),
+            int(info.get("minutes", 0)),
+            int(info.get("seconds", 0)),
+            tzinfo=CN_TZ,
+        )
     return None
 
 
 # ---------------- 通用 ----------------
+
 
 def lower_keys(d: dict[str, Any]) -> dict[str, Any]:
     return {str(k).lower(): v for k, v in d.items()}
@@ -139,6 +154,7 @@ def _ref(id_: Any, name: Any) -> dict[str, Any] | None:
 
 
 # ---------------- 流水 ----------------
+
 
 def tally_id(r: dict[str, Any]) -> int:
     """流水 ID。网页版用 sId（字符串）覆盖 tranId 作为编辑/删除的 ID。"""
@@ -230,6 +246,7 @@ def iter_raw_tallies(page: dict[str, Any]):
 
 # ---------------- 报表 ----------------
 
+
 def normalize_year_sum(raw: Any) -> list[dict[str, Any]]:
     rows = []
     if isinstance(raw, dict):
@@ -239,7 +256,14 @@ def normalize_year_sum(raw: Any) -> list[dict[str, Any]]:
             for m, v in months.items():
                 v = lower_keys(v) if isinstance(v, dict) else {}
                 inc, pay = money(v.get("income")), money(v.get("payout"))
-                rows.append({"month": f"{int(y):04d}-{int(m):02d}", "income": inc, "payout": pay, "balance": round(inc - pay, 2)})
+                rows.append(
+                    {
+                        "month": f"{int(y):04d}-{int(m):02d}",
+                        "income": inc,
+                        "payout": pay,
+                        "balance": round(inc - pay, 2),
+                    }
+                )
     rows.sort(key=lambda r: r["month"])
     return rows
 
@@ -251,13 +275,21 @@ def normalize_category_report(raw: Any) -> dict[str, Any]:
         out = []
         for item in lst or []:
             it = lower_keys(item)
-            out.append({
-                "id": it.get("id"), "name": it.get("name"), "total": money(it.get("total")),
-                "children": [
-                    {"id": lower_keys(c).get("id"), "name": lower_keys(c).get("name"), "amount": money(lower_keys(c).get("amount"))}
-                    for c in it.get("c") or []
-                ],
-            })
+            out.append(
+                {
+                    "id": it.get("id"),
+                    "name": it.get("name"),
+                    "total": money(it.get("total")),
+                    "children": [
+                        {
+                            "id": lower_keys(c).get("id"),
+                            "name": lower_keys(c).get("name"),
+                            "amount": money(lower_keys(c).get("amount")),
+                        }
+                        for c in it.get("c") or []
+                    ],
+                }
+            )
         out.sort(key=lambda x: -x["total"])
         return out
 
@@ -275,7 +307,11 @@ def normalize_asset_report(raw: Any) -> dict[str, Any]:
 
     def conv(lst: Any) -> list[dict[str, Any]]:
         return [
-            {"name": lower_keys(i).get("name"), "currency": lower_keys(i).get("symbol"), "amount": money(lower_keys(i).get("amount"))}
+            {
+                "name": lower_keys(i).get("name"),
+                "currency": lower_keys(i).get("symbol"),
+                "amount": money(lower_keys(i).get("amount")),
+            }
             for i in lst or []
         ]
 

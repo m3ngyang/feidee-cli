@@ -132,25 +132,51 @@ class CloudBook:
             for top in self.api.categories(self.id, trade_type):
                 kind = CATEGORY_TYPE[trade_type]
                 subs = top.get("sub_categories") or []
-                cats.append({"id": str(top["id"]), "name": models.text(top.get("name")), "type": kind, "parent_id": None,
-                             "is_leaf": not subs, "parent_name": None, "hidden": bool(top.get("hidden"))})
+                cats.append(
+                    {
+                        "id": str(top["id"]),
+                        "name": models.text(top.get("name")),
+                        "type": kind,
+                        "parent_id": None,
+                        "is_leaf": not subs,
+                        "parent_name": None,
+                        "hidden": bool(top.get("hidden")),
+                    }
+                )
                 for sub in subs:
-                    cats.append({"id": str(sub["id"]), "name": models.text(sub.get("name")), "type": kind,
-                                 "parent_id": str(top["id"]), "is_leaf": True, "parent_name": models.text(top.get("name")),
-                                 "hidden": bool(sub.get("hidden") or top.get("hidden"))})
+                    cats.append(
+                        {
+                            "id": str(sub["id"]),
+                            "name": models.text(sub.get("name")),
+                            "type": kind,
+                            "parent_id": str(top["id"]),
+                            "is_leaf": True,
+                            "parent_name": models.text(top.get("name")),
+                            "hidden": bool(sub.get("hidden") or top.get("hidden")),
+                        }
+                    )
         accounts: list[dict[str, Any]] = []
         for group in self.api.accounts(self.id):
             liability = str(group.get("type")) == "1"
             for acc in group.get("accounts") or []:
                 for a, parent in [(acc, None)] + [(s, acc) for s in acc.get("sub_accounts") or []]:
-                    accounts.append({
-                        "id": str(a["id"]), "name": models.text(a.get("name")), "group": models.text(group.get("name")),
-                        "currency": _currency(a), "balance": models.money(a.get("balance")), "liability": liability,
-                        "parent_name": models.text(parent.get("name")) if parent else None, "hidden": bool(a.get("hidden")),
-                    })
+                    accounts.append(
+                        {
+                            "id": str(a["id"]),
+                            "name": models.text(a.get("name")),
+                            "group": models.text(group.get("name")),
+                            "currency": _currency(a),
+                            "balance": models.money(a.get("balance")),
+                            "liability": liability,
+                            "parent_name": models.text(parent.get("name")) if parent else None,
+                            "hidden": bool(a.get("hidden")),
+                        }
+                    )
         simple = {
-            kind: [{"id": str(i["id"]), "name": models.text(i.get("name")), "hidden": bool(i.get("hidden"))}
-                   for i in self.api.simple_list(self.id, api_kind)]
+            kind: [
+                {"id": str(i["id"]), "name": models.text(i.get("name")), "hidden": bool(i.get("hidden"))}
+                for i in self.api.simple_list(self.id, api_kind)
+            ]
             for kind, api_kind in (("members", "members"), ("stores", "merchants"), ("projects", "projects"))
         }
         return {"categories": cats, "accounts": accounts, **simple}
@@ -185,11 +211,30 @@ class CloudBook:
                 ids += [c["id"] for c in self.meta()["categories"] if c.get("parent_id") == item["id"]]
         return list(dict.fromkeys(ids))
 
-    def list_tx(self, begin: date, end: date, *, types=(), categories=(), accounts=(), members=(), projects=(),
-                stores=(), keyword=None, limit=None, sort="time", ascending=False, extra=None) -> dict[str, Any]:
+    def list_tx(
+        self,
+        begin: date,
+        end: date,
+        *,
+        types=(),
+        categories=(),
+        accounts=(),
+        members=(),
+        projects=(),
+        stores=(),
+        keyword=None,
+        limit=None,
+        sort="time",
+        ascending=False,
+        extra=None,
+    ) -> dict[str, Any]:
         query: dict[str, Any] = {}
-        for key, kind, qs in (("category_ids", "category", categories), ("account_ids", "account", accounts),
-                              ("project_ids", "project", projects), ("merchant_ids", "store", stores)):
+        for key, kind, qs in (
+            ("category_ids", "category", categories),
+            ("account_ids", "account", accounts),
+            ("project_ids", "project", projects),
+            ("merchant_ids", "store", stores),
+        ):
             if qs:
                 query[key] = self._ids(kind, qs)
         member_ids = set(self._ids("member", members)) if members else None
@@ -234,14 +279,18 @@ class CloudBook:
         for raw in self.iter_raw(begin, end):
             if str(raw.get("id")) == str(tx_id):
                 return raw
-        raise NotFound(f"在 {begin}~{end} 内找不到流水 {tx_id}", hint="用 --date 指定该流水的日期，或用 --days 扩大搜索范围")
+        raise NotFound(
+            f"在 {begin}~{end} 内找不到流水 {tx_id}", hint="用 --date 指定该流水的日期，或用 --days 扩大搜索范围"
+        )
 
     def get_tx(self, tx_id: str, on: date | None = None, days_back: int = 90) -> dict[str, Any]:
         return normalize_cloud_tx(self.find_raw(tx_id, on, days_back), self.currency)
 
     # ================= 写入 =================
 
-    def _to_amount(self, amount: float, from_cur: str | None, to_cur: str | None, override: Any = None) -> tuple[str, float | None]:
+    def _to_amount(
+        self, amount: float, from_cur: str | None, to_cur: str | None, override: Any = None
+    ) -> tuple[str, float | None]:
         if override is not None and str(override).strip() != "":
             return f"{_parse_amount(override):.2f}", None
         if not from_cur or not to_cur or from_cur == to_cur:
@@ -254,7 +303,12 @@ class CloudBook:
         amount = _parse_amount(spec.get("amount"))
         when = models.parse_time(spec.get("time"))
         memo = str(spec.get("memo") or "")
-        body: dict[str, Any] = {"business_type": TYPE_TO_BT[kind], "transaction_time": to_ms(when), "remark": memo, "images": []}
+        body: dict[str, Any] = {
+            "business_type": TYPE_TO_BT[kind],
+            "transaction_time": to_ms(when),
+            "remark": memo,
+            "images": [],
+        }
         preview: dict[str, Any] = {"type": kind, "amount": amount, "time": models.iso(when)}
         if kind == "transfer":
             if not spec.get("account") or not spec.get("to_account"):
@@ -263,8 +317,15 @@ class CloudBook:
             in_acc = self.app.lookup("account", str(spec["to_account"]))
             if out_acc["id"] == in_acc["id"]:
                 raise InvalidArgument("转出和转入账户不能相同")
-            to_amount, rate = self._to_amount(amount, out_acc.get("currency"), in_acc.get("currency"), spec.get("to_amount"))
-            body.update(from_amount=f"{amount:.2f}", to_amount=to_amount, from_account={"id": out_acc["id"]}, to_account={"id": in_acc["id"]})
+            to_amount, rate = self._to_amount(
+                amount, out_acc.get("currency"), in_acc.get("currency"), spec.get("to_amount")
+            )
+            body.update(
+                from_amount=f"{amount:.2f}",
+                to_amount=to_amount,
+                from_account={"id": out_acc["id"]},
+                to_account={"id": in_acc["id"]},
+            )
             preview.update(currency=out_acc.get("currency"), account=_brief(out_acc), to_account=_brief(in_acc))
             if to_amount != f"{amount:.2f}" or out_acc.get("currency") != in_acc.get("currency"):
                 preview.update(to_amount=float(to_amount), to_currency=in_acc.get("currency"))
@@ -272,13 +333,20 @@ class CloudBook:
                     preview["rate"] = rate
         else:
             if not spec.get("category"):
-                raise InvalidArgument(f"{'支出' if kind == 'payout' else '收入'}需要 --category", hint=f"用 `feidee categories --type {kind}` 查看")
+                raise InvalidArgument(
+                    f"{'支出' if kind == 'payout' else '收入'}需要 --category",
+                    hint=f"用 `feidee categories --type {kind}` 查看",
+                )
             if not spec.get("account"):
                 raise InvalidArgument("需要 --account", hint="用 `feidee accounts` 查看")
             cat = self.app.lookup("category", str(spec["category"]), cat_type=kind, leaf_only=True)
             acc = self.app.lookup("account", str(spec["account"]))
             body.update(amount=f"{amount:.2f}", category={"id": cat["id"]}, account={"id": acc["id"]})
-            preview.update(currency=acc.get("currency"), category={**_brief(cat), "parent": cat.get("parent_name")}, account=_brief(acc))
+            preview.update(
+                currency=acc.get("currency"),
+                category={**_brief(cat), "parent": cat.get("parent_name")},
+                account=_brief(acc),
+            )
         for key, field in (("member", "member"), ("project", "project"), ("store", "merchant")):
             if spec.get(key):
                 item = self.app.lookup(key, str(spec[key]))
@@ -291,21 +359,33 @@ class CloudBook:
         kind, body, preview = self.build_tx(spec)
         endpoint = f"/cab-accounting-ws/v2/account-book/transaction/{TYPE_TO_BT[kind].lower()}"
         if dry_run:
-            return {"dry_run": True, "book_id": self.id, "book_kind": "cloud", "transaction": preview,
-                    "request": {"endpoint": endpoint, "body": body}}
+            return {
+                "dry_run": True,
+                "book_id": self.id,
+                "book_kind": "cloud",
+                "transaction": preview,
+                "request": {"endpoint": endpoint, "body": body},
+            }
         return self.submit_tx(kind, body, preview)
 
     def submit_tx(self, kind: str, body: dict[str, Any], preview: dict[str, Any]) -> dict[str, Any]:
         """提交 build_tx 生成的请求体（不重新解析，汇率等不会再查一次）。"""
         resp = self.api.create_transaction(self.id, TYPE_TO_BT[kind].lower(), body)
         new_id = _created_id(resp)
-        out: dict[str, Any] = {"created": True, "book_id": self.id, "book_kind": "cloud", "id": new_id, "transaction": preview}
+        out: dict[str, Any] = {
+            "created": True,
+            "book_id": self.id,
+            "book_kind": "cloud",
+            "id": new_id,
+            "transaction": preview,
+        }
         if new_id is None:
             out["warning"] = "接口未返回新流水 ID，可用 `feidee tx list` 查看"
         return out
 
-    def update_tx(self, tx_id: str, changes: dict[str, Any], on: date | None = None, days_back: int = 90,
-                  dry_run: bool = False) -> dict[str, Any]:
+    def update_tx(
+        self, tx_id: str, changes: dict[str, Any], on: date | None = None, days_back: int = 90, dry_run: bool = False
+    ) -> dict[str, Any]:
         raw = self.find_raw(tx_id, on, days_back)
         before = normalize_cloud_tx(raw, self.currency)
         kind = before["type"]
@@ -340,7 +420,9 @@ class CloudBook:
         for key, field in (("member", "member"), ("project", "project"), ("store", "merchant")):
             if changes.get(key) is not None:
                 if str(changes[key]).strip() in ("", "0", "none", "无"):
-                    raise InvalidArgument(f"神象云账本暂不支持清空{ {'member': '成员', 'project': '项目', 'store': '商家'}[key] }")
+                    raise InvalidArgument(
+                        f"神象云账本暂不支持清空{ {'member': '成员', 'project': '项目', 'store': '商家'}[key] }"
+                    )
                 item = self.app.lookup(key, str(changes[key]))
                 body[field] = {"id": item["id"]}
                 changed[key] = _brief(item)
@@ -372,18 +454,36 @@ class CloudBook:
             raise InvalidArgument("没有需要修改的字段")
         endpoint = f"/cab-accounting-ws/v2/account-book/transaction/{tx_id}"
         if dry_run:
-            return {"dry_run": True, "book_id": self.id, "before": before, "changes": changed,
-                    "request": {"method": "PATCH", "endpoint": endpoint, "body": body}}
+            return {
+                "dry_run": True,
+                "book_id": self.id,
+                "before": before,
+                "changes": changed,
+                "request": {"method": "PATCH", "endpoint": endpoint, "body": body},
+            }
         self.api.edit_transaction(self.id, str(tx_id), body)
         return {"updated": True, "book_id": self.id, "id": str(tx_id), "before": before, "changes": changed}
 
     def delete_tx(self, ids: list[str], dry_run: bool = False) -> dict[str, Any]:
         if dry_run:
-            return {"dry_run": True, "book_id": self.id, "book_kind": "cloud", "ids": [str(i) for i in ids],
-                    "request": {"method": "DELETE", "endpoint": "/cab-accounting-ws/v2/account-book/transactions",
-                                "body": {"ids": [str(i) for i in ids]}}}
+            return {
+                "dry_run": True,
+                "book_id": self.id,
+                "book_kind": "cloud",
+                "ids": [str(i) for i in ids],
+                "request": {
+                    "method": "DELETE",
+                    "endpoint": "/cab-accounting-ws/v2/account-book/transactions",
+                    "body": {"ids": [str(i) for i in ids]},
+                },
+            }
         resp = self.api.delete_transactions(self.id, [str(i) for i in ids])
-        out: dict[str, Any] = {"deleted": len(ids), "requested": len(ids), "ids": [str(i) for i in ids], "book_id": self.id}
+        out: dict[str, Any] = {
+            "deleted": len(ids),
+            "requested": len(ids),
+            "ids": [str(i) for i in ids],
+            "book_id": self.id,
+        }
         if isinstance(resp, dict) and resp:
             out["response"] = resp
         return out
@@ -391,8 +491,14 @@ class CloudBook:
     # ================= 报表 =================
 
     def _base_query(self, begin: date, end: date) -> dict[str, Any]:
-        return {"start_time": day_start_ms(begin), "end_time": day_end_ms(end), "include_null_category": True,
-                "include_null_project": True, "include_null_merchant": True, "include_null_member": True}
+        return {
+            "start_time": day_start_ms(begin),
+            "end_time": day_end_ms(end),
+            "include_null_category": True,
+            "include_null_project": True,
+            "include_null_merchant": True,
+            "include_null_member": True,
+        }
 
     def _groups_all(self, body: dict[str, Any], rollup: bool = False) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -408,38 +514,80 @@ class CloudBook:
         raise ApiError("统计结果分页过多，未完整读取", hint="缩小日期范围后重试")
 
     def report_monthly(self, begin_year: int, end_year: int) -> dict[str, Any]:
-        groups = self._groups_all({"query": self._base_query(date(begin_year, 1, 1), date(end_year, 12, 31)),
-                                   "group": {"group_by": "TIME_MONTH"}, "measures": ["INCOME", "EXPENSE", "BALANCE"]})
+        groups = self._groups_all(
+            {
+                "query": self._base_query(date(begin_year, 1, 1), date(end_year, 12, 31)),
+                "group": {"group_by": "TIME_MONTH"},
+                "measures": ["INCOME", "EXPENSE", "BALANCE"],
+            }
+        )
         rows = []
         for g in groups:
             gid = str(g.get("group_id") or "")
-            m = re.fullmatch(r"(\d{4})(\d{2})", gid) or re.search(r"(\d{4})年(\d{1,2})月", str(g.get("group_name") or ""))
+            m = re.fullmatch(r"(\d{4})(\d{2})", gid) or re.search(
+                r"(\d{4})年(\d{1,2})月", str(g.get("group_name") or "")
+            )
             if not m:
                 continue
             v = _metrics(g)
-            rows.append({"month": f"{int(m.group(1)):04d}-{int(m.group(2)):02d}", "income": v.get("INCOME", 0.0),
-                         "payout": v.get("EXPENSE", 0.0), "balance": v.get("BALANCE", round(v.get("INCOME", 0) - v.get("EXPENSE", 0), 2))})
+            rows.append(
+                {
+                    "month": f"{int(m.group(1)):04d}-{int(m.group(2)):02d}",
+                    "income": v.get("INCOME", 0.0),
+                    "payout": v.get("EXPENSE", 0.0),
+                    "balance": v.get("BALANCE", round(v.get("INCOME", 0) - v.get("EXPENSE", 0), 2)),
+                }
+            )
         rows.sort(key=lambda r: r["month"])
-        return {"from_year": begin_year, "to_year": end_year, "book_id": self.id, "currency": self.book.get("currency"), "months": rows,
-                "totals": {"income": round(sum(r["income"] for r in rows), 2), "payout": round(sum(r["payout"] for r in rows), 2)}}
+        return {
+            "from_year": begin_year,
+            "to_year": end_year,
+            "book_id": self.id,
+            "currency": self.book.get("currency"),
+            "months": rows,
+            "totals": {
+                "income": round(sum(r["income"] for r in rows), 2),
+                "payout": round(sum(r["payout"] for r in rows), 2),
+            },
+        }
 
     def report_category(self, begin: date, end: date, ctype: str = "all") -> dict[str, Any]:
-        data: dict[str, Any] = {"range": {"from": begin.isoformat(), "to": end.isoformat()}, "book_id": self.id,
-                                "currency": self.book.get("currency")}
+        data: dict[str, Any] = {
+            "range": {"from": begin.isoformat(), "to": end.isoformat()},
+            "book_id": self.id,
+            "currency": self.book.get("currency"),
+        }
         for kind, bt, metric in (("payout", "Expense", "EXPENSE"), ("income", "Income", "INCOME")):
             if ctype not in ("all", kind):
                 continue
-            groups = self._groups_all({"query": {**self._base_query(begin, end), "category_types": [bt]},
-                                       "group": {"group_by": "CATEGORY_SECOND", "show_all": False}}, rollup=True)
+            groups = self._groups_all(
+                {
+                    "query": {**self._base_query(begin, end), "category_types": [bt]},
+                    "group": {"group_by": "CATEGORY_SECOND", "show_all": False},
+                },
+                rollup=True,
+            )
             items = []
             for g in groups:
-                children = [{"id": str(c.get("group_id")), "name": models.text(c.get("group_name")), "amount": _metrics(c).get(metric, 0.0)}
-                            for c in g.get("children") or []]
+                children = [
+                    {
+                        "id": str(c.get("group_id")),
+                        "name": models.text(c.get("group_name")),
+                        "amount": _metrics(c).get(metric, 0.0),
+                    }
+                    for c in g.get("children") or []
+                ]
                 children = [c for c in children if c["amount"]]
                 total = _metrics(g).get(metric, 0.0)
                 if total or children:
-                    items.append({"id": str(g.get("group_id")), "name": models.text(g.get("group_name")), "total": total,
-                                  "children": sorted(children, key=lambda c: -c["amount"])})
+                    items.append(
+                        {
+                            "id": str(g.get("group_id")),
+                            "name": models.text(g.get("group_name")),
+                            "total": total,
+                            "children": sorted(children, key=lambda c: -c["amount"]),
+                        }
+                    )
             items.sort(key=lambda x: -x["total"])
             data[kind] = items
             data[f"{kind}_total"] = round(sum(i["total"] for i in items), 2)
@@ -450,8 +598,12 @@ class CloudBook:
         accounts = self.meta(refresh=True)["accounts"]
 
         def row(a: dict[str, Any]) -> dict[str, Any]:
-            return {"name": a["name"] if not a.get("parent_name") else f"{a['parent_name']}/{a['name']}", "group": a["group"],
-                    "currency": a.get("currency"), "amount": a.get("balance", 0.0)}
+            return {
+                "name": a["name"] if not a.get("parent_name") else f"{a['parent_name']}/{a['name']}",
+                "group": a["group"],
+                "currency": a.get("currency"),
+                "amount": a.get("balance", 0.0),
+            }
 
         return {
             "book_id": self.id,
@@ -466,25 +618,50 @@ class CloudBook:
 
     def report_account(self, account: str, begin: date, end: date) -> dict[str, Any]:
         acc = self.app.lookup("account", account)
-        groups = self._groups_all({"query": {**self._base_query(begin, end), "account_ids": [acc["id"]]},
-                                   "group": {"group_by": "TIME_DATE"}, "measures": ["INBOUND", "OUTBOUND", "BOTHBOUND"],
-                                   "sort": {"sort_by": "GROUP_ID", "order_by": "ASC"}})
+        groups = self._groups_all(
+            {
+                "query": {**self._base_query(begin, end), "account_ids": [acc["id"]]},
+                "group": {"group_by": "TIME_DATE"},
+                "measures": ["INBOUND", "OUTBOUND", "BOTHBOUND"],
+                "sort": {"sort_by": "GROUP_ID", "order_by": "ASC"},
+            }
+        )
         rows = []
         for g in groups:
             gid = str(g.get("group_id") or "")
             if not re.fullmatch(r"\d{8}", gid):
                 continue
             v = _metrics(g)
-            rows.append({"date": f"{gid[:4]}-{gid[4:6]}-{gid[6:]}", "inflow": v.get("INBOUND", 0.0),
-                         "outflow": v.get("OUTBOUND", 0.0), "day_change": v.get("BOTHBOUND", 0.0)})
+            rows.append(
+                {
+                    "date": f"{gid[:4]}-{gid[4:6]}-{gid[6:]}",
+                    "inflow": v.get("INBOUND", 0.0),
+                    "outflow": v.get("OUTBOUND", 0.0),
+                    "day_change": v.get("BOTHBOUND", 0.0),
+                }
+            )
         rows.sort(key=lambda r: r["date"])
         # 余额实时读取（元数据缓存最长 12 小时，记账后会过期）
-        live = next((a for g in self.api.accounts(self.id) for top in g.get("accounts") or []
-                     for a in [top, *(top.get("sub_accounts") or [])] if str(a.get("id")) == acc["id"]), None)
+        live = next(
+            (
+                a
+                for g in self.api.accounts(self.id)
+                for top in g.get("accounts") or []
+                for a in [top, *(top.get("sub_accounts") or [])]
+                if str(a.get("id")) == acc["id"]
+            ),
+            None,
+        )
         balance = models.money(live.get("balance")) if live else None
-        return {"account": {**_brief(acc), "currency": acc.get("currency"), "current_balance": balance},
-                "range": {"from": begin.isoformat(), "to": end.isoformat()}, "days": rows,
-                "totals": {"inflow": round(sum(r["inflow"] for r in rows), 2), "outflow": round(sum(r["outflow"] for r in rows), 2)}}
+        return {
+            "account": {**_brief(acc), "currency": acc.get("currency"), "current_balance": balance},
+            "range": {"from": begin.isoformat(), "to": end.isoformat()},
+            "days": rows,
+            "totals": {
+                "inflow": round(sum(r["inflow"] for r in rows), 2),
+                "outflow": round(sum(r["outflow"] for r in rows), 2),
+            },
+        }
 
     # ================= 导出 =================
 
@@ -505,12 +682,17 @@ class CloudBook:
                     try:
                         return self.api.download(item["download_url"]), f"{file_name}.xlsx"
                     except ApiError as e:
-                        raise ApiError(e.message, hint="文件已生成，可在随手记网页端「数据导出」记录中下载", file_name=file_name) from e
+                        raise ApiError(
+                            e.message, hint="文件已生成，可在随手记网页端「数据导出」记录中下载", file_name=file_name
+                        ) from e
             time.sleep(3)
-        raise FeideeError("导出超时，文件可能仍在生成", hint="稍后在随手记网页端「数据导出」记录中下载", file_name=file_name)
+        raise FeideeError(
+            "导出超时，文件可能仍在生成", hint="稍后在随手记网页端「数据导出」记录中下载", file_name=file_name
+        )
 
 
 # ---------------- 工具 ----------------
+
 
 def _brief(item: dict[str, Any]) -> dict[str, Any]:
     return {"id": item["id"], "name": item["name"]}
@@ -537,8 +719,15 @@ def _totals(items: list[dict[str, Any]], book_currency: str | None) -> dict[str,
 def _match_keyword(tx: dict[str, Any], kw: str) -> bool:
     hay = " ".join(
         str(v.get("name") if isinstance(v, dict) else v or "")
-        for v in (tx.get("memo"), tx.get("category"), tx.get("account"), tx.get("to_account"), tx.get("store"),
-                  tx.get("member"), tx.get("project"))
+        for v in (
+            tx.get("memo"),
+            tx.get("category"),
+            tx.get("account"),
+            tx.get("to_account"),
+            tx.get("store"),
+            tx.get("member"),
+            tx.get("project"),
+        )
     ).lower()
     return kw.lower() in hay
 

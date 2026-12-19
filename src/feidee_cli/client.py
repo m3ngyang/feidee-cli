@@ -77,9 +77,17 @@ class FeideeClient:
     def save(self, **extra: Any) -> None:
         self.store.save_session(self.http.cookies, extra or None)
 
-    def _send(self, method: str, url: str, data: dict[str, Any] | None = None, params: dict[str, Any] | None = None,
-              retry: bool | None = None) -> requests.Response:
-        log.debug("%s %s params=%s data=%s", method, urlparse(url)._replace(query="").geturl(), redact(params), redact(data))
+    def _send(
+        self,
+        method: str,
+        url: str,
+        data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        retry: bool | None = None,
+    ) -> requests.Response:
+        log.debug(
+            "%s %s params=%s data=%s", method, urlparse(url)._replace(query="").geturl(), redact(params), redact(data)
+        )
         headers: dict[str, str] = {}
         if url.endswith(".rmi"):
             headers["X-Requested-With"] = "XMLHttpRequest"
@@ -91,7 +99,12 @@ class FeideeClient:
         for i in range(attempts):
             try:
                 resp = self.http.request(
-                    method, url, data=data, params=params, timeout=self.timeout, allow_redirects=False,
+                    method,
+                    url,
+                    data=data,
+                    params=params,
+                    timeout=self.timeout,
+                    allow_redirects=False,
                     headers=headers or None,
                 )
                 break
@@ -120,8 +133,12 @@ class FeideeClient:
                 form = parsing.auto_submit_form(resp.text, resp.url)
                 if form:
                     method, action, data = form
-                    resp = self._send(method, action, data=data if method == "POST" else None,
-                                      params=data if method != "POST" else None)
+                    resp = self._send(
+                        method,
+                        action,
+                        data=data if method == "POST" else None,
+                        params=data if method != "POST" else None,
+                    )
                     continue
             return resp
         raise ApiError("跳转次数过多", url=resp.url)
@@ -130,8 +147,16 @@ class FeideeClient:
     def _is_login_url(url: str) -> bool:
         return urlparse(url).netloc.startswith("login.")
 
-    def request(self, method: str, path: str, *, data: dict[str, Any] | None = None,
-                params: dict[str, Any] | None = None, read_only: bool | None = None, _retry: bool = True) -> requests.Response:
+    def request(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        read_only: bool | None = None,
+        _retry: bool = True,
+    ) -> requests.Response:
         """请求 www.sui.com。若被重定向到登录中心，尝试一次 SSO 续期，失败则抛 AuthRequired。"""
         url = path if path.startswith("http") else BASE_URL + path
         try:
@@ -234,7 +259,9 @@ class FeideeClient:
             time.sleep(poll_interval)
         else:
             raise FeideeError("等待扫码超时", hint="重新运行 `feidee auth login`")
-        d = self._login_get("/qr_login.do", {"uuid": qr["uuid"], "sign": sha1_hex(qr["uuid"] + vc["vccode"]), "uid": vc["uid"]})
+        d = self._login_get(
+            "/qr_login.do", {"uuid": qr["uuid"], "sign": sha1_hex(qr["uuid"] + vc["vccode"]), "uid": vc["uid"]}
+        )
         self._check_login_status(d)
         self._complete_sso()
 
@@ -242,7 +269,9 @@ class FeideeClient:
         self.http.cookies.clear()
         vc = self.get_vccode()
         hashed = sha1_hex(sha1_hex(email + sha1_hex(password)) + vc["vccode"])
-        d = self._login_get("/login.do", {"email": email, "status": "1" if keep else "0", "password": hashed, "uid": vc["uid"]})
+        d = self._login_get(
+            "/login.do", {"email": email, "status": "1" if keep else "0", "password": hashed, "uid": vc["uid"]}
+        )
         self._check_login_status(d)
         self._complete_sso()
 
@@ -301,10 +330,20 @@ class FeideeClient:
 
     # ================= 流水 =================
 
-    def list_tallies_page(self, begin: date, end: date, page: int, filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    def list_tallies_page(
+        self, begin: date, end: date, page: int, filters: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         data: dict[str, Any] = {
-            "opt": "list2", "page": page, "beginDate": fmt_date(begin), "endDate": fmt_date(end),
-            "bids": "0", "cids": "0", "mids": "0", "pids": "0", "sids": "0", "memids": "0",
+            "opt": "list2",
+            "page": page,
+            "beginDate": fmt_date(begin),
+            "endDate": fmt_date(end),
+            "bids": "0",
+            "cids": "0",
+            "mids": "0",
+            "pids": "0",
+            "sids": "0",
+            "memids": "0",
         }
         extra = {k: v for k, v in (filters or {}).items() if v not in (None, "")}
         bad = sorted(set(extra) & RESERVED_PARAMS)
@@ -340,7 +379,9 @@ class FeideeClient:
     # ================= 报表 =================
 
     def year_sum(self, begin_year: int, end_year: int) -> Any:
-        return self.rmi("/tally/new.rmi", {"opt": "someYearSum", "beginYear": begin_year, "endYear": end_year}, read_only=True)
+        return self.rmi(
+            "/tally/new.rmi", {"opt": "someYearSum", "beginYear": begin_year, "endYear": end_year}, read_only=True
+        )
 
     def report(self, m: str, **params: Any) -> Any:
         """report.rmi 只有查询（daily / asset / compare），可安全重试。"""
@@ -365,8 +406,16 @@ class FeideeClient:
         if not token:
             raise ApiError("未在记账页找到导出所需的 token")
         params: dict[str, Any] = {
-            "m": "exportAll", "beginDate": fmt_date(begin), "endDate": fmt_date(end),
-            "cids": 0, "bids": 0, "sids": 0, "pids": 0, "note": "", "mids": 0, "memids": 0,
+            "m": "exportAll",
+            "beginDate": fmt_date(begin),
+            "endDate": fmt_date(end),
+            "cids": 0,
+            "bids": 0,
+            "sids": 0,
+            "pids": 0,
+            "note": "",
+            "mids": 0,
+            "memids": 0,
         }
         params.update({k: v for k, v in (filters or {}).items() if v not in (None, "")})
         params["token"] = token
@@ -382,4 +431,3 @@ class FeideeClient:
         if m:
             name = m.group(1)
         return resp.content, name
-
