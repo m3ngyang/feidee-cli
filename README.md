@@ -113,6 +113,7 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 | `AUTH_REQUIRED` | 3 | 未登录或会话失效，需要 `feidee auth login` |
 | `NOT_FOUND` / `AMBIGUOUS` | 4 | 名称解析失败，`details.candidates` 给出候选 |
 | `API_ERROR` | 5 | 随手记接口返回异常，`details.body` 为原始响应 |
+| `NETWORK_ERROR` | 6 | 连不上随手记（DNS / 连接 / 超时），可稍后重试；只读请求已自动重试过一次，写请求不自动重试 |
 | `ERROR` | 1 | 其他错误 |
 
 流水对象（经典账本）：

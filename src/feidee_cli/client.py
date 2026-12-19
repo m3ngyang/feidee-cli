@@ -17,7 +17,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from . import jsonish, parsing
-from .errors import ApiError, AuthRequired, FeideeError
+from .errors import ApiError, AuthRequired, FeideeError, NetworkError
 from .store import Store
 
 BASE_URL = "https://www.sui.com"
@@ -74,13 +74,21 @@ class FeideeClient:
         if data is not None:
             # 必须声明 UTF-8，否则服务端按 ISO-8859-1 解码表单，中文备注会被存成乱码
             headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-        try:
-            resp = self.http.request(
-                method, url, data=data, params=params, timeout=self.timeout, allow_redirects=False,
-                headers=headers or None,
-            )
-        except requests.RequestException as e:
-            raise ApiError(f"网络请求失败: {e}") from e
+        attempts = 2 if method == "GET" else 1  # 只读请求在连接失败时自动重试一次
+        for i in range(attempts):
+            try:
+                resp = self.http.request(
+                    method, url, data=data, params=params, timeout=self.timeout, allow_redirects=False,
+                    headers=headers or None,
+                )
+                break
+            except (requests.ConnectionError, requests.Timeout) as e:
+                if i + 1 < attempts:
+                    time.sleep(1.5)
+                    continue
+                raise NetworkError(f"网络请求失败: {e}", url=url) from e
+            except requests.RequestException as e:
+                raise ApiError(f"网络请求失败: {e}") from e
         # 未声明 charset 时 requests 会按 ISO-8859-1 解码，中文会乱码；随手记页面均为 UTF-8
         if "charset" not in resp.headers.get("Content-Type", "").lower():
             resp.encoding = "utf-8"

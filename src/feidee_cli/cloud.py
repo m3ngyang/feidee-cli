@@ -21,7 +21,7 @@ from typing import Any
 
 import requests
 
-from .errors import ApiError, AuthRequired
+from .errors import ApiError, AuthRequired, NetworkError
 
 API_URL = "https://yun.feidee.net"
 AUTH_URL = "https://login.sui.com/auth"
@@ -71,6 +71,8 @@ class CloudClient:
                 AUTH_URL, timeout=self.timeout, allow_redirects=False,
                 headers={"Client-Key": AUTH_CLIENT_KEY, "Accept": "application/json, text/plain, */*", "Origin": WEB_ORIGIN},
             )
+        except (requests.ConnectionError, requests.Timeout) as e:
+            raise NetworkError(f"获取云账本 token 失败: {e}") from e
         except requests.RequestException as e:
             raise ApiError(f"获取云账本 token 失败: {e}") from e
         try:
@@ -106,10 +108,20 @@ class CloudClient:
             data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         url = path if path.startswith("http") else API_URL + path
         log.debug("%s %s book=%s params=%s body=%s", method, url, book, params, body)
-        try:
-            resp = self.http.request(method, url, params=params, data=data, headers=headers, timeout=self.timeout)
-        except requests.RequestException as e:
-            raise ApiError(f"网络请求失败: {e}") from e
+        # 只读请求（GET 与统计查询）在连接失败时自动重试一次；写请求不重试，避免重复记账
+        read_only = method == "GET" or "/cab-query-ws/" in path
+        attempts = 2 if read_only else 1
+        for i in range(attempts):
+            try:
+                resp = self.http.request(method, url, params=params, data=data, headers=headers, timeout=self.timeout)
+                break
+            except (requests.ConnectionError, requests.Timeout) as e:
+                if i + 1 < attempts:
+                    time.sleep(1.5)
+                    continue
+                raise NetworkError(f"网络请求失败: {e}", url=url) from e
+            except requests.RequestException as e:
+                raise ApiError(f"网络请求失败: {e}") from e
         log.debug("-> %s %s", resp.status_code, resp.text[:300])
         payload: Any = None
         if resp.content:

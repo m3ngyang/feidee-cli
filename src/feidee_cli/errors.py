@@ -51,3 +51,14 @@ class Ambiguous(FeideeError):
 class ApiError(FeideeError):
     code = "API_ERROR"
     exit_code = 5
+
+
+class NetworkError(ApiError):
+    """连不上随手记（DNS、连接、超时）。可以稍后重试；写操作重试前先确认是否已经成功。"""
+
+    code = "NETWORK_ERROR"
+    exit_code = 6
+
+    def __init__(self, message: str, **kw):
+        kw.setdefault("hint", "检查网络后重试；如果是写操作，重试前先用 `feidee tx list` 确认是否已写入")
+        super().__init__(message, **kw)

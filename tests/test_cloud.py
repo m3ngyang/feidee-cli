@@ -370,3 +370,22 @@ def test_cloud_export(mock, capsys, tmp_path, monkeypatch):
     assert code == 0 and out["scope"] == "20261201-20261231" and out_file.read_bytes().startswith(b"PK")
     b = body_of(last(mock, "POST", "/account-book/export"))
     assert b["start_time"] == 1796054400000 and b["categories"] == {}
+
+
+def test_network_error_code(mock, capsys, monkeypatch):
+    import requests as rq
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    mock.replace(responses.POST, f"{YUN}/cab-query-ws/v2/statistics/transactions", body=rq.ConnectionError("dns failed"))
+    code, _, err = run(capsys, "tx", "list")
+    assert code == 6 and err["error"]["code"] == "NETWORK_ERROR"
+    # 统计查询是只读的：失败后重试过一次
+    assert len([c for c in mock.calls if "/statistics/transactions" in c.request.url]) == 2
+
+
+def test_write_not_retried_on_network_error(mock, capsys, monkeypatch):
+    import requests as rq
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    mock.post(f"{YUN}/cab-accounting-ws/v2/account-book/transaction/expense", body=rq.ConnectionError("reset"))
+    code, _, err = run(capsys, "tx", "add", "payout", "1", "-c", "早餐", "-a", "钱包")
+    assert code == 6 and "tx list" in err["error"]["hint"]
+    assert len([c for c in mock.calls if "/transaction/expense" in c.request.url]) == 1

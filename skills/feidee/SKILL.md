@@ -69,6 +69,7 @@ feidee report account 招商银行 --month this  # 单账户每日对账
 | `NOT_FOUND` | 4 | `details.candidates` 是近似候选；**不要自行猜测**，确认后用准确名称或 ID 重试 |
 | `INVALID_ARGUMENT` | 2 | 参数问题，看 `message`/`hint` |
 | `API_ERROR` | 5 | 随手记接口异常，`details.body` 是原始响应 |
+| `NETWORK_ERROR` | 6 | 网络问题，稍后重试；写操作失败时先 `tx list` 确认没有写入再重试，避免重复记账 |
 
 ## 注意
 
