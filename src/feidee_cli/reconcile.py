@@ -1,0 +1,900 @@
+"""账单对账：把整理好的账单（CSV / JSON）和账本流水比对，先生成可预览的计划，确认后再写入，可安全重跑。
+
+流程：
+
+1. ``plan``：读账单、按账户查出对应日期范围内的流水，逐行比对，给每行标出状态：
+
+   - ``matched``：已记（同账户、同币种、结算金额相同、日期在窗口内），附对应的流水；
+   - ``to_add``：账本里没有，建议补记（附补记用的记账参数）；
+   - ``mismatch``：有差异 —— 附近有金额或日期对不上的流水，或账单币种与账户币种不同，交给用户判断；
+   - ``ambiguous``：有多个候选流水，交给用户选择。
+
+   一笔流水最多对应账单的一行：同日同额的两行是两笔独立的消费，不会都算作同一笔已记流水。
+
+2. ``apply``：只执行用户确认过的操作（``--accept`` 批量接受建议，或在计划文件里逐行写 ``decision``）。
+   每处理一行就把结果（流水 ID、状态）写回计划文件；再次运行时跳过已成功的行。
+   补记前先检查生成计划之后账本里新出现的流水，已有完全相同的一笔（例如上次提交成功、但没来得及写回结果）
+   就直接认领，不重复提交。
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import re
+import tempfile
+from collections import defaultdict
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+from . import models
+from .errors import Ambiguous, FeideeError, InvalidArgument, NotFound
+
+PLAN_FORMAT = "feidee-cli/reconcile-plan"
+PLAN_VERSION = 1
+NEAR_EXTRA_DAYS = 7  # 金额相同、日期超出窗口但在「窗口 + 7 天」内的流水，列为日期有差异
+MEMO_SEPARATOR = " | "
+DONE_STATUSES = {"added", "already_present", "memo_appended", "memo_unchanged", "updated", "matched"}
+
+# 账单字段及可接受的列名（英文字段名，或常见的中文列名）
+FIELDS: dict[str, tuple[str, ...]] = {
+    "id": ("id", "交易标识", "交易流水号", "参考号", "reference"),
+    "date": ("date", "交易日", "交易日期", "trade_date"),
+    "post_date": ("post_date", "入账日", "入账日期", "记账日期", "posting_date"),
+    "time": ("time", "交易时间"),
+    "amount": ("amount", "金额", "结算金额", "入账金额", "settlement_amount"),
+    "currency": ("currency", "币种", "结算币种"),
+    "original_amount": ("original_amount", "原币金额"),
+    "original_currency": ("original_currency", "原币币种", "交易币种"),
+    "description": ("description", "描述", "摘要", "交易描述", "商户", "merchant"),
+    "account": ("account", "账户"),
+    "type": ("type", "类型"),
+    "category": ("category", "科目", "分类"),
+    "counter_account": ("counter_account", "对方账户"),
+    "memo": ("memo", "备注"),
+    "member": ("member", "成员"),
+    "project": ("project", "项目"),
+    "store": ("store", "商家"),
+}
+_ALIASES = {alias.lower(): field for field, names in FIELDS.items() for alias in names}
+ADD_OVERRIDES = {
+    "type",
+    "amount",
+    "category",
+    "account",
+    "to_account",
+    "to_amount",
+    "time",
+    "memo",
+    "member",
+    "project",
+    "store",
+}
+UPDATE_FIELDS = ("amount", "time", "memo")
+
+
+# ================= 读账单 =================
+
+
+def read_bill(text: str, name: str = "") -> tuple[list[dict[str, Any]], list[str]]:
+    """解析账单文本（CSV 带表头，或 JSON 数组 / JSONL），返回 (原始行, 警告)。"""
+    text = text.lstrip("\ufeff").strip()
+    if not text:
+        raise InvalidArgument("账单为空")
+    if name.lower().endswith(".csv") or not text.startswith(("[", "{")):
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames:
+            raise InvalidArgument("CSV 缺少表头")
+        rows = [dict(r) for r in reader]
+    else:
+        try:
+            rows = (
+                json.loads(text)
+                if text.startswith("[")
+                else [json.loads(line) for line in text.splitlines() if line.strip()]
+            )
+        except ValueError as e:
+            raise InvalidArgument(f"账单 JSON 解析失败: {e}") from None
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise InvalidArgument("账单 JSON 应为对象数组或每行一个对象")
+    if not rows:
+        raise InvalidArgument("账单里没有记录")
+    unknown = sorted({str(k) for r in rows for k in r if str(k).strip().lower() not in _ALIASES})
+    warnings = [f"忽略未识别的列: {', '.join(unknown)}"] if unknown else []
+    return rows, warnings
+
+
+def _clean(v: Any) -> str | None:
+    if v is None:
+        return None
+    s = str(v).strip()
+    return s or None
+
+
+def _bill_amount(v: Any) -> float:
+    s = _clean(v)
+    if s is None:
+        raise InvalidArgument("缺少金额")
+    t = re.sub(r"[,\s¥￥$€£]|CNY|RMB|USD|HKD|SGD|EUR|JPY|GBP", "", s, flags=re.I)
+    negative = t.startswith("-") or t.endswith("-") or (t.startswith("(") and t.endswith(")"))
+    t = t.strip("-+()")
+    try:
+        amount = round(float(t), 2)
+    except ValueError:
+        raise InvalidArgument(f"金额无效: {s}") from None
+    if amount == 0:
+        raise InvalidArgument("金额不能为 0")
+    return -amount if negative else amount
+
+
+def _bill_date(v: Any, label: str) -> tuple[date, str | None]:
+    s = _clean(v)
+    if s is None:
+        raise InvalidArgument(f"缺少{label}")
+    m = re.fullmatch(r"(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::\d{2})?)?", s)
+    try:
+        if m:
+            d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            hhmm = f"{int(m.group(4)):02d}:{m.group(5)}" if m.group(4) else None
+            return d, hhmm
+        if re.fullmatch(r"\d{8}", s):
+            return date(int(s[:4]), int(s[4:6]), int(s[6:])), None
+    except ValueError:
+        pass
+    raise InvalidArgument(f"{label}无效: {s}", hint="格式 YYYY-MM-DD")
+
+
+def normalize_rows(raw_rows: list[dict[str, Any]], default_account: str | None) -> list[dict[str, Any]]:
+    """把原始行整理成统一字段；任何一行有误时整体报错（列出所有出错的行），不生成计划。"""
+    rows: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
+    seen_ids: dict[str, int] = {}
+    for i, raw in enumerate(raw_rows, start=1):
+        f = {_ALIASES[str(k).strip().lower()]: v for k, v in raw.items() if str(k).strip().lower() in _ALIASES}
+        try:
+            d, hhmm = _bill_date(f.get("date"), "交易日")
+            post = _bill_date(f["post_date"], "入账日")[0] if _clean(f.get("post_date")) else None
+            t = _clean(f.get("time")) or hhmm
+            if t and not re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", t):
+                raise InvalidArgument(f"交易时间无效: {t}", hint="格式 HH:MM")
+            amount = _bill_amount(f.get("amount"))
+            ttype = _clean(f.get("type"))
+            if ttype:
+                ttype = models.norm_type(ttype)
+                if ttype not in ("payout", "income", "transfer"):
+                    raise InvalidArgument(f"类型无效: {ttype}", hint="payout / income / transfer")
+            account = _clean(f.get("account")) or default_account
+            if not account:
+                raise InvalidArgument("缺少账户", hint="在账单里给出 account 列，或用 --account 指定")
+            orig = _clean(f.get("original_amount"))
+            row = {
+                "row": i,
+                "id": _clean(f.get("id")),
+                "date": d.isoformat(),
+                "post_date": post.isoformat() if post else None,
+                "time": t[:5] if t else None,
+                "amount": amount,
+                "currency": (_clean(f.get("currency")) or "").upper() or None,
+                "original_amount": abs(_bill_amount(orig)) if orig else None,
+                "original_currency": (_clean(f.get("original_currency")) or "").upper() or None,
+                "description": _clean(f.get("description")),
+                "account": account,
+                "type": ttype,
+                "category": _clean(f.get("category")),
+                "counter_account": _clean(f.get("counter_account")),
+                "memo": _clean(f.get("memo")),
+                "member": _clean(f.get("member")),
+                "project": _clean(f.get("project")),
+                "store": _clean(f.get("store")),
+            }
+            if row["id"]:
+                if row["id"] in seen_ids:
+                    raise InvalidArgument(f"交易标识 {row['id']} 与第 {seen_ids[row['id']]} 行重复")
+                seen_ids[row["id"]] = i
+            rows.append(row)
+        except InvalidArgument as e:
+            errors.append({"row": i, **e.to_dict()})
+    if errors:
+        raise InvalidArgument(f"账单有 {len(errors)} 行无效，未生成计划", errors=errors)
+    return rows
+
+
+def row_key(row: dict[str, Any]) -> str:
+    """计划里每行的稳定标识：优先用账单交易标识；没有时用行号（同日同额的独立行各自保留）。"""
+    return f"id:{row['id']}" if row.get("id") else f"row:{row['row']}"
+
+
+def direction(row: dict[str, Any]) -> str:
+    """debit：从账户扣款（消费、转出）；credit：存入账户（退款、还款）。"""
+    if row.get("type") == "payout":
+        return "debit"
+    if row.get("type") == "income":
+        return "credit"
+    return "debit" if row["amount"] > 0 else "credit"
+
+
+# ================= 比对 =================
+
+
+def _tx_date(tx: dict[str, Any]) -> date | None:
+    t = tx.get("time")
+    try:
+        return date.fromisoformat(str(t)[:10]) if t else None
+    except ValueError:
+        return None
+
+
+def _ref_id(ref: Any) -> str | None:
+    return str(ref["id"]) if isinstance(ref, dict) and ref.get("id") is not None else None
+
+
+def _side(row: dict[str, Any], tx: dict[str, Any], account_id: str) -> tuple[float, str | None] | None:
+    """流水在账单账户这一侧的 (金额, 币种)；类型或方向对不上时返回 None。"""
+    d = direction(row)
+    allowed = {row["type"]} if row.get("type") else ({"payout", "transfer"} if d == "debit" else {"income", "transfer"})
+    t = tx.get("type")
+    if t not in allowed:
+        return None
+    if t == "transfer":
+        if d == "debit" and _ref_id(tx.get("account")) == account_id:
+            return models.money(tx.get("amount")), tx.get("currency")
+        if d == "credit" and _ref_id(tx.get("to_account")) == account_id:
+            amount = tx.get("to_amount") or tx.get("currency_amount") or tx.get("amount")
+            return models.money(amount), tx.get("to_currency") or tx.get("currency")
+        return None
+    if (t == "payout") != (d == "debit"):
+        return None
+    if _ref_id(tx.get("account")) != account_id:
+        return None
+    return models.money(tx.get("amount")), tx.get("currency")
+
+
+def _offset(row: dict[str, Any], tx: dict[str, Any]) -> int | None:
+    """流水日期与交易日 / 入账日中较近者的天数差（带符号，相对交易日）。"""
+    td = _tx_date(tx)
+    if td is None:
+        return None
+    days = [(td - date.fromisoformat(row["date"])).days]
+    if row.get("post_date"):
+        days.append((td - date.fromisoformat(row["post_date"])).days)
+    return min(days, key=abs)
+
+
+def _same_money(a: float, b: float) -> bool:
+    return abs(a - b) < 0.005
+
+
+def _brief(tx: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    out = {
+        "id": tx.get("id"),
+        "time": tx.get("time"),
+        "type": tx.get("type"),
+        "amount": tx.get("amount"),
+        "currency": tx.get("currency"),
+        "account": (tx.get("account") or {}).get("name"),
+        "to_account": (tx.get("to_account") or {}).get("name") if tx.get("to_account") else None,
+        "category": (tx.get("category") or {}).get("name") if tx.get("category") else None,
+        "memo": tx.get("memo"),
+    }
+    if tx.get("to_amount"):
+        out["to_amount"] = tx["to_amount"]
+    return {k: v for k, v in out.items() if v is not None} | extra
+
+
+def new_memo(old: str | None, text: str | None) -> str | None:
+    """在原备注后追加账单描述；原备注里已有这段文字时返回 None（无需修改）。"""
+    text = (text or "").strip()
+    old = (old or "").strip()
+    if not text or text in old:
+        return None
+    return f"{old}{MEMO_SEPARATOR}{text}" if old else text
+
+
+class Ledger:
+    """计划用到的账本数据：账户、按账户查出的流水。"""
+
+    def __init__(self, app: Any):
+        self.app = app
+        self._accounts: dict[str, dict[str, Any]] = {}
+
+    def account(self, query: str) -> dict[str, Any]:
+        if query not in self._accounts:
+            self._accounts[query] = self.app.lookup("account", query)
+        return self._accounts[query]
+
+    def transactions(self, account_ids: list[str], begin: date, end: date) -> list[dict[str, Any]]:
+        if not account_ids:
+            return []
+        data = self.app.list_tx(begin, end, accounts=tuple(account_ids), sort="time", ascending=True)
+        return list(data.get("transactions") or [])
+
+
+def build_plan(
+    app: Any,
+    raw_rows: list[dict[str, Any]],
+    *,
+    default_account: str | None = None,
+    window: int = 3,
+    tolerance: float = 0.05,
+    source: str | None = None,
+    warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    if window < 0:
+        raise InvalidArgument("--window 不能为负数")
+    if not 0 <= tolerance < 1:
+        raise InvalidArgument("--tolerance 应在 0 到 100 之间（百分比）")
+    rows = normalize_rows(raw_rows, default_account)
+    book_id = app.ensure_book(for_write=True)  # 锁定账本：计划只能用在生成它的账本上
+    ledger = Ledger(app)
+
+    # 账户：解析失败（不存在、重名）与账单格式错误一样，整体报错
+    errors = []
+    accounts: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        try:
+            acc = ledger.account(row["account"])
+            accounts[row_key(row)] = acc
+        except (NotFound, Ambiguous, InvalidArgument) as e:
+            errors.append({"row": row["row"], **e.to_dict()})
+    if errors:
+        raise InvalidArgument(f"账单有 {len(errors)} 行的账户无法确定，未生成计划", errors=errors)
+
+    days = [date.fromisoformat(r["date"]) for r in rows] + [
+        date.fromisoformat(r["post_date"]) for r in rows if r.get("post_date")
+    ]
+    reach = window + NEAR_EXTRA_DAYS
+    begin, end = min(days) - timedelta(days=reach), max(days) + timedelta(days=reach)
+    account_ids = sorted({str(a["id"]) for a in accounts.values()})
+    txs = ledger.transactions(account_ids, begin, end)
+    by_id = {str(t["id"]): t for t in txs}
+
+    # 每行的精确候选：同账户、方向/类型相符、同币种、结算金额相同、日期在窗口内
+    exact: dict[str, list[str]] = {}
+    for row in rows:
+        acc = accounts[row_key(row)]
+        acc_id = str(acc["id"])
+        cur = row["currency"] or acc.get("currency")
+        found = []
+        for tx in txs:
+            side = _side(row, tx, acc_id)
+            off = _offset(row, tx)
+            if side is None or off is None or abs(off) > window:
+                continue
+            amount, tx_cur = side
+            if _same_money(amount, abs(row["amount"])) and (not cur or not tx_cur or cur == tx_cur):
+                found.append(str(tx["id"]))
+        found.sort(key=lambda i: (abs(_offset(row, by_id[i]) or 0), by_id[i].get("time") or ""))
+        exact[row_key(row)] = found
+
+    # 一对一分配：只有一个候选的行先认领；多行共享同一组候选且行数不少于候选数时按时间顺序对应
+    assigned: dict[str, tuple[str, str]] = {}  # row key -> (tx id, 依据)
+    claimed: set[str] = set()
+    keyed = {row_key(r): r for r in rows}
+
+    def free(key: str) -> list[str]:
+        return [i for i in exact[key] if i not in claimed]
+
+    progress = True
+    while progress:
+        progress = False
+        for key in keyed:
+            if key not in assigned and len(free(key)) == 1:
+                tx_id = free(key)[0]
+                assigned[key] = (tx_id, "同账户、同币种、金额相同、日期在窗口内的唯一流水")
+                claimed.add(tx_id)
+                progress = True
+        if progress:
+            continue
+        groups: dict[frozenset[str], list[str]] = defaultdict(list)
+        for key in keyed:
+            if key not in assigned and len(free(key)) >= 2:
+                groups[frozenset(free(key))].append(key)
+        for ids, keys in groups.items():
+            if len(keys) >= len(ids):
+                ordered_rows = sorted(keys, key=lambda k: (keyed[k]["date"], keyed[k]["time"] or "", keyed[k]["row"]))
+                ordered_txs = sorted(ids, key=lambda i: by_id[i].get("time") or "")
+                for key, tx_id in zip(ordered_rows, ordered_txs):
+                    assigned[key] = (tx_id, f"账单中有 {len(keys)} 行同日同额，与 {len(ids)} 笔流水按时间顺序一一对应")
+                    claimed.add(tx_id)
+                progress = True
+                break
+
+    plan_rows = []
+    for row in rows:
+        key = row_key(row)
+        acc = accounts[key]
+        acc_id = str(acc["id"])
+        acc_cur = acc.get("currency")
+        cur = row["currency"] or acc_cur
+        entry: dict[str, Any] = {
+            "key": key,
+            "bill": {k: v for k, v in row.items() if v is not None},
+            "account": {"id": acc["id"], "name": acc.get("name"), **({"currency": acc_cur} if acc_cur else {})},
+        }
+        if key in assigned:
+            tx_id, basis = assigned[key]
+            tx = by_id[tx_id]
+            entry.update(status="matched", basis=basis, match=_brief(tx, date_offset=_offset(row, tx)))
+            text = row.get("description")
+            memo = new_memo(tx.get("memo"), text)
+            entry["suggested"] = (
+                {"action": "append_memo", "tx_id": tx["id"], "text": text, "memo": memo} if memo else None
+            )
+        elif len(free(key)) >= 2:
+            cands = [_brief(by_id[i], date_offset=_offset(row, by_id[i])) for i in free(key)]
+            entry.update(
+                status="ambiguous",
+                basis=f"有 {len(cands)} 笔流水的账户、币种、金额都相符，无法确定是哪一笔",
+                candidates=cands,
+                suggested=None,
+            )
+        else:
+            near = _near_candidates(row, txs, acc_id, cur, window, tolerance, claimed)
+            if row["currency"] and acc_cur and row["currency"] != acc_cur:
+                entry.update(
+                    status="mismatch",
+                    basis=f"账单币种 {row['currency']} 与账户「{acc.get('name')}」的币种 {acc_cur} 不同",
+                    diffs={"currency": {"bill": row["currency"], "account": acc_cur}},
+                    candidates=near,
+                    suggested=None,
+                )
+            elif near:
+                entry.update(
+                    status="mismatch",
+                    basis="没有完全相符的流水，但附近有金额或日期对不上的流水，需要确认",
+                    candidates=near,
+                    suggested=None,
+                )
+            else:
+                taken = [i for i in exact[key] if i in claimed]
+                basis = "账本里没有对应的流水"
+                if taken:
+                    rows_of = [str(keyed[k]["row"]) for k, (i, _) in assigned.items() if i in taken]
+                    basis = f"相符的流水已对应到第 {', '.join(rows_of)} 行，这一行是另一笔"
+                entry.update(status="to_add", basis=basis, suggested=_suggest_add(app, row, acc))
+        entry["decision"] = None
+        entry["result"] = None
+        plan_rows.append(entry)
+
+    # 账本里有、账单里没有的流水（只列账单日期范围内、涉及这些账户的）
+    span_begin = min(date.fromisoformat(r["date"]) for r in rows)
+    span_end = max(date.fromisoformat(r.get("post_date") or r["date"]) for r in rows)
+    listed = {str(c["id"]) for r in plan_rows for c in r.get("candidates") or []}  # 已作为某行的候选列出
+    ledger_only = []
+    for tx in txs:
+        td = _tx_date(tx)
+        if str(tx["id"]) in claimed | listed or td is None or not span_begin <= td <= span_end:
+            continue
+        if tx.get("type") not in ("payout", "income", "transfer"):
+            continue
+        ledger_only.append(_brief(tx))
+
+    summary = {"rows": len(plan_rows)}
+    for status in ("matched", "to_add", "mismatch", "ambiguous"):
+        summary[status] = sum(1 for r in plan_rows if r["status"] == status)
+    summary["ledger_only"] = len(ledger_only)
+    book = _book_info(app, book_id)
+    return {
+        "format": PLAN_FORMAT,
+        "version": PLAN_VERSION,
+        "created_at": models.iso(models.now_cn().replace(microsecond=0)),
+        "source": source,
+        "book": book,
+        "options": {"window": window, "tolerance": tolerance},
+        "range": {"from": begin.isoformat(), "to": end.isoformat()},
+        "summary": summary,
+        "warnings": warnings or [],
+        "rows": plan_rows,
+        "ledger_only": ledger_only,
+        "known_tx_ids": sorted(by_id),
+    }
+
+
+def _book_info(app: Any, book_id: Any) -> dict[str, Any]:
+    sel = app.selected_book()
+    if sel and str(sel.get("id")) == str(book_id):
+        return {"id": sel["id"], "name": sel.get("name"), "kind": sel.get("kind")}
+    try:
+        b = next((b for b in app.books() if str(b.get("id")) == str(book_id)), None)
+    except FeideeError:
+        b = None
+    return {"id": book_id, "name": (b or {}).get("name"), "kind": (b or {}).get("kind", "classic")}
+
+
+def _near_candidates(
+    row: dict[str, Any],
+    txs: list[dict[str, Any]],
+    acc_id: str,
+    cur: str | None,
+    window: int,
+    tolerance: float,
+    claimed: set[str],
+) -> list[dict[str, Any]]:
+    """有差异的候选：金额接近（或等于原币金额）且日期在窗口内，或金额相同但日期稍远。"""
+    target = abs(row["amount"])
+    out = []
+    for tx in txs:
+        if str(tx["id"]) in claimed:
+            continue
+        side = _side(row, tx, acc_id)
+        off = _offset(row, tx)
+        if side is None or off is None:
+            continue
+        amount, tx_cur = side
+        same_cur = not cur or not tx_cur or cur == tx_cur
+        diffs: dict[str, Any] = {}
+        if abs(off) <= window and same_cur and not _same_money(amount, target):
+            orig = row.get("original_amount")
+            if orig and _same_money(amount, orig):
+                diffs["amount"] = {
+                    "bill": target,
+                    "ledger": amount,
+                    "note": f"账本金额等于原币金额 {orig} {row.get('original_currency') or ''}".strip()
+                    + "，可能按原币记了账",
+                }
+            elif abs(amount - target) <= target * tolerance:
+                diffs["amount"] = {"bill": target, "ledger": amount}
+        elif window < abs(off) <= window + NEAR_EXTRA_DAYS and same_cur and _same_money(amount, target):
+            diffs["date"] = {"bill": row["date"], "ledger": str(tx.get("time"))[:10], "days": off}
+        if diffs:
+            out.append(_brief(tx, date_offset=off, diffs=diffs))
+    out.sort(key=lambda c: (abs(c["date_offset"]), c.get("time") or ""))
+    return out
+
+
+def base_add_spec(row: dict[str, Any], acc: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """由账单行生成补记参数（字段同 `tx add`），以及还缺的字段。"""
+    d = direction(row)
+    ttype = row.get("type") or ("payout" if d == "debit" else None)
+    missing: list[str] = []
+    when = f"{row['date']} {row['time']}" if row.get("time") else row["date"]
+    spec: dict[str, Any] = {"amount": abs(row["amount"]), "time": when}
+    memo = row.get("memo") or row.get("description")
+    if memo:
+        spec["memo"] = memo
+    if ttype is None:
+        missing.append("type")
+    else:
+        spec["type"] = ttype
+    if ttype == "transfer":
+        counter = row.get("counter_account")
+        if not counter:
+            missing.append("counter_account")
+        elif d == "debit":
+            spec.update(account=str(acc["id"]), to_account=counter)
+        else:
+            spec.update(account=counter, to_account=str(acc["id"]))
+    else:
+        spec["account"] = str(acc["id"])
+        if ttype is not None and not row.get("category"):
+            missing.append("category")
+        if row.get("category"):
+            spec["category"] = row["category"]
+    for k in ("member", "project", "store"):
+        if row.get(k):
+            spec[k] = row[k]
+    return spec, missing
+
+
+def _suggest_add(app: Any, row: dict[str, Any], acc: dict[str, Any]) -> dict[str, Any]:
+    spec, missing = base_add_spec(row, acc)
+    sug: dict[str, Any] = {"action": "add", "transaction": spec}
+    if missing:
+        sug["missing"] = missing
+        return sug
+    try:
+        app.build_tx(spec)  # 校验科目、账户等能解析（不提交）
+    except (InvalidArgument, NotFound, Ambiguous) as e:
+        sug["missing"] = ["valid_transaction"]
+        sug["error"] = e.to_dict()
+    return sug
+
+
+# ================= 应用计划 =================
+
+
+def load_plan(path: str | Path) -> dict[str, Any]:
+    p = Path(path)
+    try:
+        plan = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise NotFound(f"找不到计划文件 {p}") from None
+    except (OSError, ValueError) as e:
+        raise InvalidArgument(f"无法读取计划文件 {p}: {e}") from None
+    if not isinstance(plan, dict) or plan.get("format") != PLAN_FORMAT or not isinstance(plan.get("rows"), list):
+        raise InvalidArgument(f"{p} 不是 `feidee-cli reconcile plan` 生成的计划")
+    if plan.get("version") != PLAN_VERSION:
+        raise InvalidArgument(f"计划版本 {plan.get('version')} 不受支持，请重新生成计划")
+    return plan
+
+
+def save_plan(path: str | Path, plan: dict[str, Any]) -> None:
+    """原子写入：先写临时文件再替换，中途出错不会留下半个计划文件。"""
+    p = Path(path)
+    data = json.dumps(plan, ensure_ascii=False, indent=2) + "\n"
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _done(entry: dict[str, Any]) -> bool:
+    return (entry.get("result") or {}).get("status") in DONE_STATUSES
+
+
+def _candidate_ids(entry: dict[str, Any]) -> set[str]:
+    ids = {str(c["id"]) for c in entry.get("candidates") or []}
+    if entry.get("match"):
+        ids.add(str(entry["match"]["id"]))
+    return ids
+
+
+def resolve_action(entry: dict[str, Any], accept: set[str]) -> dict[str, Any] | None:
+    """这一行要执行的操作：逐行 decision 优先，其次是 --accept 接受的建议；都没有时返回 None（不处理）。"""
+    sug = entry.get("suggested")
+    d = entry.get("decision")
+    where = f"第 {entry['bill']['row']} 行"
+    if d is None or d == "":
+        if sug and not sug.get("missing"):
+            kind = {"add": "add", "append_memo": "memo"}[sug["action"]]
+            if kind in accept:
+                return dict(sug)
+        return None
+    if d == "skip":
+        return {"action": "skip"}
+    if d == "accept":
+        if not sug:
+            raise InvalidArgument(f"{where}没有建议的操作，不能 accept", hint="改用 add / match / update / skip")
+        if sug.get("missing"):
+            raise InvalidArgument(
+                f"{where}的建议还缺 {', '.join(sug['missing'])}",
+                hint='在 decision 里用 {"add": {...}} 补齐，例如 {"add": {"category": "餐饮"}}',
+            )
+        return dict(sug)
+    if not isinstance(d, dict):
+        raise InvalidArgument(f"{where}的 decision 无效: {d!r}", hint="可选 accept / skip / {add|match|update: ...}")
+    if "add" in d:
+        overrides = d["add"] or {}
+        if not isinstance(overrides, dict) or set(overrides) - ADD_OVERRIDES:
+            raise InvalidArgument(f"{where}的 add 覆盖字段无效", hint=f"可用字段: {', '.join(sorted(ADD_OVERRIDES))}")
+        base = dict(sug["transaction"]) if sug and sug.get("action") == "add" else None
+        if base is None:
+            base, _ = base_add_spec(entry["bill"], entry["account"])
+        return {"action": "add", "transaction": {**base, **overrides}}
+    if "match" in d or "update" in d:
+        op = "match" if "match" in d else "update"
+        tx_id = str(d[op])
+        if tx_id not in _candidate_ids(entry):
+            raise InvalidArgument(f"{where}的流水 {tx_id} 不在候选里", hint="只能选择计划中列出的候选流水")
+        if op == "match":
+            return {"action": "match", "tx_id": tx_id, "append_memo": bool(d.get("append_memo"))}
+        fields = d.get("fields") or ["amount", "time"]
+        if not isinstance(fields, list) or not fields or set(fields) - set(UPDATE_FIELDS):
+            raise InvalidArgument(f"{where}的 update fields 无效", hint="可选 amount / time / memo")
+        return {"action": "update", "tx_id": tx_id, "fields": fields}
+    raise InvalidArgument(f"{where}的 decision 无效: {d!r}", hint="可选 accept / skip / {add|match|update: ...}")
+
+
+def _candidate(entry: dict[str, Any], tx_id: str) -> dict[str, Any] | None:
+    if entry.get("match") and str(entry["match"]["id"]) == tx_id:
+        return entry["match"]
+    return next((c for c in entry.get("candidates") or [] if str(c["id"]) == tx_id), None)
+
+
+def apply_plan(
+    app: Any,
+    plan: dict[str, Any],
+    path: str | Path,
+    *,
+    accept: set[str],
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    rows = plan["rows"]
+    done_before = sum(1 for e in rows if _done(e))
+    actions: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    errors: list[dict[str, Any]] = []
+    for entry in rows:
+        if _done(entry):
+            continue
+        try:
+            action = resolve_action(entry, accept)
+        except InvalidArgument as e:
+            errors.append({"row": entry["bill"]["row"], **e.to_dict()})
+            continue
+        if action:
+            actions.append((entry, action))
+    if errors:
+        raise InvalidArgument(f"{len(errors)} 行的处理方式无效，未做任何修改", errors=errors)
+
+    # 同一笔流水不能对应两行（已匹配的行、已处理的行、本次要 match / update / 补备注的行）
+    owner: dict[str, int] = {}
+    for entry in rows:
+        tx_id = None
+        res = entry.get("result") or {}
+        if res.get("status") in DONE_STATUSES and res.get("tx_id"):
+            tx_id = str(res["tx_id"])
+        elif entry["status"] == "matched" and entry.get("decision") in (None, "", "accept"):
+            tx_id = str(entry["match"]["id"])
+        if tx_id:
+            owner.setdefault(tx_id, entry["bill"]["row"])
+    for entry, action in actions:
+        tx_id = action.get("tx_id")
+        if tx_id and action["action"] in ("match", "update"):
+            prev = owner.get(str(tx_id))
+            if prev is not None and prev != entry["bill"]["row"]:
+                errors.append(
+                    {
+                        "row": entry["bill"]["row"],
+                        "code": "INVALID_ARGUMENT",
+                        "message": f"流水 {tx_id} 已对应到第 {prev} 行",
+                    }
+                )
+            owner[str(tx_id)] = entry["bill"]["row"]
+    if errors:
+        raise InvalidArgument(f"{len(errors)} 行与其他行冲突，未做任何修改", errors=errors)
+
+    # 补记的参数先全部校验（解析科目、账户等），任何一行有误都不提交
+    built: dict[str, tuple[str, Any, dict[str, Any]]] = {}
+    for entry, action in actions:
+        if action["action"] == "add":
+            try:
+                built[entry["key"]] = app.build_tx(action["transaction"])
+            except (InvalidArgument, NotFound, Ambiguous) as e:
+                errors.append({"row": entry["bill"]["row"], **e.to_dict()})
+    if errors:
+        raise InvalidArgument(f"{len(errors)} 行补记参数无效，未做任何修改", errors=errors)
+
+    pending = [
+        {"row": e["bill"]["row"], "key": e["key"], "status": e["status"]}
+        for e in rows
+        if not _done(e) and e["status"] != "matched" and not any(e is a for a, _ in actions)
+    ]
+    if dry_run:
+        return {
+            "dry_run": True,
+            "actions": [_describe(entry, action, built.get(entry["key"])) for entry, action in actions],
+            "already_done": done_before,
+            "undecided": pending,
+        }
+
+    # 计划生成后账本里新出现的流水：用来认领上次已提交、但没来得及记下结果的补记
+    known = {str(i) for i in plan.get("known_tx_ids") or []}
+    fresh: list[dict[str, Any]] = []
+    if any(a["action"] == "add" for _, a in actions):
+        acc_ids = sorted({str(e["account"]["id"]) for e, a in actions if a["action"] == "add"})
+        rng = plan["range"]
+        span_end = max(date.fromisoformat(rng["to"]), models.now_cn().date())
+        txs = Ledger(app).transactions(acc_ids, date.fromisoformat(rng["from"]), span_end)
+        fresh = [t for t in txs if str(t["id"]) not in known]
+    claimed = set(owner)
+
+    results = []
+    for entry, action in actions:
+        row_no = entry["bill"]["row"]
+        if action["action"] == "skip":
+            results.append({"row": row_no, "key": entry["key"], "status": "skipped"})
+            continue
+        entry["result"] = {"status": "pending", "action": action["action"], "at": _now()}
+        save_plan(path, plan)
+        try:
+            result = _execute(app, entry, action, built.get(entry["key"]), fresh, claimed)
+        except FeideeError as e:
+            entry["result"] = {"status": "failed", "action": action["action"], "at": _now(), "error": e.to_dict()}
+            save_plan(path, plan)
+            raise type(e)(
+                f"第 {row_no} 行处理失败: {e.message}",
+                hint="之前的行已处理并记录在计划文件中；修正后重新运行 apply 会从这一行继续",
+                plan=str(path),
+                applied=results,
+            ) from e
+        entry["result"] = {**result, "action": action["action"], "at": _now()}
+        save_plan(path, plan)
+        if result.get("tx_id"):
+            claimed.add(str(result["tx_id"]))
+        results.append({"row": row_no, "key": entry["key"], **result})
+
+    counts: dict[str, int] = defaultdict(int)
+    for r in results:
+        counts[r["status"]] += 1
+    return {
+        "plan": str(path),
+        "applied": sum(v for k, v in counts.items() if k != "skipped"),
+        "counts": dict(counts),
+        "results": results,
+        "already_done": done_before,
+        "undecided": pending,
+    }
+
+
+def _now() -> str:
+    return models.iso(models.now_cn().replace(microsecond=0))
+
+
+def _describe(entry: dict[str, Any], action: dict[str, Any], built: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {"row": entry["bill"]["row"], "key": entry["key"], "action": action["action"]}
+    if action["action"] == "add" and built:
+        out["transaction"] = built[2]
+    for k in ("tx_id", "text", "memo", "fields", "append_memo"):
+        if k in action:
+            out[k] = action[k]
+    return out
+
+
+def _matches_spec(tx: dict[str, Any], preview: dict[str, Any]) -> bool:
+    """新出现的流水与这次要补记的完全相同（类型、账户、金额、日期）。"""
+    if tx.get("type") != preview.get("type") or not _same_money(models.money(tx.get("amount")), preview["amount"]):
+        return False
+    if str(tx.get("time"))[:10] != str(preview.get("time"))[:10]:
+        return False
+    if _ref_id(tx.get("account")) != _ref_id(preview.get("account")):
+        return False
+    if preview.get("type") == "transfer" and _ref_id(tx.get("to_account")) != _ref_id(preview.get("to_account")):
+        return False
+    return True
+
+
+def _find_tx(app: Any, tx_id: str, days: list[str]) -> dict[str, Any]:
+    last: FeideeError | None = None
+    for d in dict.fromkeys(x for x in days if x):
+        try:
+            return app.get_tx(tx_id, on=date.fromisoformat(d[:10]))
+        except NotFound as e:
+            last = e
+    raise last or NotFound(f"找不到流水 {tx_id}")
+
+
+def _execute(
+    app: Any,
+    entry: dict[str, Any],
+    action: dict[str, Any],
+    built: tuple[str, Any, dict[str, Any]] | None,
+    fresh: list[dict[str, Any]],
+    claimed: set[str],
+) -> dict[str, Any]:
+    bill = entry["bill"]
+    kind = action["action"]
+    if kind == "add":
+        assert built is not None
+        ttype, payload, preview = built
+        existing = next((t for t in fresh if str(t["id"]) not in claimed and _matches_spec(t, preview)), None)
+        if existing:
+            return {"status": "already_present", "tx_id": existing["id"]}
+        r = app.submit_tx(ttype, payload, preview)
+        return {"status": "added", "tx_id": r["id"]}
+
+    tx_id = str(action["tx_id"])
+    cand = _candidate(entry, tx_id) or {}
+    if kind == "match" and not action.get("append_memo"):
+        return {"status": "matched", "tx_id": cand.get("id", tx_id)}
+    tx = _find_tx(app, tx_id, [str(cand.get("time") or ""), bill["date"]])
+    if kind in ("append_memo", "match"):
+        memo = new_memo(tx.get("memo"), bill.get("description"))
+        if memo is None:
+            return {"status": "memo_unchanged" if kind == "append_memo" else "matched", "tx_id": tx["id"]}
+        app.update_tx(tx["id"], {"memo": memo}, on=_tx_date(tx))
+        return {"status": "memo_appended" if kind == "append_memo" else "matched", "tx_id": tx["id"], "memo": memo}
+
+    # update：把流水改成账单上的金额 / 日期（保留原来的时分），可同时补备注
+    changes: dict[str, Any] = {}
+    if "amount" in action["fields"] and not _same_money(models.money(tx.get("amount")), abs(bill["amount"])):
+        changes["amount"] = abs(bill["amount"])
+    if "time" in action["fields"] and str(tx.get("time"))[:10] != bill["date"]:
+        hhmm = str(tx.get("time"))[11:16] or "12:00"
+        changes["time"] = f"{bill['date']} {hhmm}"
+    if "memo" in action["fields"]:
+        memo = new_memo(tx.get("memo"), bill.get("description"))
+        if memo is not None:
+            changes["memo"] = memo
+    if changes:
+        app.update_tx(tx["id"], changes, on=_tx_date(tx))
+    return {"status": "updated", "tx_id": tx["id"], "changes": changes}
