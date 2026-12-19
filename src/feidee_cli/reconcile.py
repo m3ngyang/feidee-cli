@@ -685,6 +685,7 @@ def load_plan(path: str | Path) -> dict[str, Any]:
             and entry["account"].get("id") is not None
             and entry.get("status") in ("matched", "to_add", "mismatch", "ambiguous")
             and (entry["status"] != "matched" or isinstance(entry.get("match"), dict) and "id" in entry["match"])
+            and _valid_suggestion(entry.get("suggested"))
         )
         if not ok:
             raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)
@@ -694,6 +695,16 @@ def load_plan(path: str | Path) -> dict[str, Any]:
         seen_keys.add(entry["key"])
         seen_rows.add(bill["row"])
     return plan
+
+
+def _valid_suggestion(sug: Any) -> bool:
+    if sug is None:
+        return True
+    if not isinstance(sug, dict):
+        return False
+    if sug.get("action") == "add":
+        return isinstance(sug.get("transaction"), dict)
+    return sug.get("action") == "append_memo" and sug.get("tx_id") is not None
 
 
 def save_plan(path: str | Path, plan: dict[str, Any]) -> None:

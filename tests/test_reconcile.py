@@ -699,6 +699,8 @@ def test_a_decision_must_have_exactly_one_operation(tmp_path):
         lambda p: p["rows"][0]["bill"].update({"amount": "35"}),
         lambda p: p["rows"][0].pop("match"),
         lambda p: p["rows"].append(dict(p["rows"][1])),  # 手工复制出的重复行
+        lambda p: p["rows"][1]["suggested"].update({"action": "delete"}),
+        lambda p: p["rows"][1].update({"suggested": "add"}),
     ],
 )
 def test_malformed_plans_are_rejected(tmp_path, breakage):
