@@ -161,11 +161,15 @@ def make_xlsx(extra: bytes = b"") -> bytes:
     import io
     import zipfile
 
+    def entry(name: str) -> zipfile.ZipInfo:
+        # 固定时间戳：writestr(文件名) 会写入当前时间，两次调用跨过 2 秒边界时内容就不同，测试会偶发失败
+        return zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
-        z.writestr("[Content_Types].xml", "<Types/>")
-        z.writestr("xl/workbook.xml", "<workbook/>")
-        z.writestr("xl/worksheets/sheet1.xml", b"<worksheet/>" + extra)
+        z.writestr(entry("[Content_Types].xml"), "<Types/>")
+        z.writestr(entry("xl/workbook.xml"), "<workbook/>")
+        z.writestr(entry("xl/worksheets/sheet1.xml"), b"<worksheet/>" + extra)
     return buf.getvalue()
 
 
