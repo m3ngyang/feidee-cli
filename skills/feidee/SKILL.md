@@ -1,0 +1,69 @@
+---
+name: feidee
+description: 用 feidee 命令行操作用户的随手记 (sui.com) 账本：记账（支出/收入/转账）、查询和修改流水、按月或按科目统计、查看账户余额。当用户提到随手记、记一笔、记账、花了多少钱、本月支出、账户余额等时使用。
+---
+
+# 随手记 CLI（feidee）
+
+`feidee` 通过随手记网页版接口读写用户账本。所有命令默认把结果以 JSON 写到 stdout；出错时把
+`{"error": {"code", "message", "hint", "details"}}` 写到 stderr，并以非 0 退出码结束。
+
+## 基本流程
+
+1. **确认登录**：`feidee auth status`。`logged_in: false` 或任意命令返回 `AUTH_REQUIRED`（退出码 3）时，
+   请用户执行 `feidee auth login --open`（会弹出二维码，用户用随手记 App 扫码确认）。不要尝试替用户输入密码。
+2. **确认账本**：`feidee books list`。用户有多个账本时，用 `-b 账本名` 指定，或先 `feidee books use 账本名` 设为默认。
+3. **查基础数据**（有缓存，便宜）：`feidee categories --type payout --tree`、`feidee accounts`。
+   记账时科目必须用**二级科目**；同名科目要写成 `一级/二级`，或直接用 ID。
+4. **写操作先预演**：`feidee tx add ... --dry-run` 检查解析出的科目、账户、时间是否正确，再去掉 `--dry-run` 正式提交。
+5. 提交后把返回的 `id` 告诉用户，便于之后修改或删除。
+
+## 常用命令
+
+```bash
+# 记账（TYPE: payout 支出 / income 收入 / transfer 转账；AMOUNT 永远为正数）
+feidee tx add payout 32.5 -c 早午晚餐 -a 微信钱包 -m "牛肉面" -t "2026-12-19 12:30"
+feidee tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
+feidee tx add transfer 500 -a 招商银行 --to-account 微信钱包
+#   可选：--member 成员 --project 项目 --store 商家；-t 缺省为当前时间，只给日期时取 12:00
+
+# 批量记账（JSON 数组或 JSONL，字段同 tx add；全部校验通过才会提交）
+echo '[{"type":"payout","amount":12,"category":"早午晚餐","account":"现金","memo":"包子"}]' | feidee tx batch --dry-run
+
+# 查询流水（默认本月；结果含 totals 汇总）
+feidee tx list --month this
+feidee tx list --from 2026-12-01 --to 2026-12-19 --type payout -c 食品酒水 -k 外卖 --limit 50
+feidee tx get 123456 --date 2026-12-19
+
+# 修改（只改给出的字段；--date 为该流水原来的日期，用于快速定位）
+feidee tx update 123456 --amount 40 -m "牛肉面加蛋" --date 2026-12-19 --dry-run
+
+# 删除（必须 --yes；删除前先 tx get 确认并征得用户同意）
+feidee tx delete 123456 --yes
+
+# 报表
+feidee report monthly --year 2026          # 每月收入/支出/结余
+feidee report category --month last --type payout   # 按科目汇总
+feidee report assets                       # 各账户余额、净资产
+feidee report account 招商银行 --month this  # 单账户每日对账
+```
+
+需要给用户看表格时加 `-o table`；自己解析时保持默认 JSON。
+
+## 错误处理
+
+| code | 退出码 | 处理方式 |
+|---|---|---|
+| `AUTH_REQUIRED` | 3 | 请用户运行 `feidee auth login --open` 扫码 |
+| `AMBIGUOUS` | 4 | `details.candidates` 中有多个匹配；按上下文选一个，用 ID 或 `一级/二级` 重试，拿不准就问用户 |
+| `NOT_FOUND` | 4 | `details.candidates` 是近似候选；**不要自行猜测**，确认后用准确名称或 ID 重试 |
+| `INVALID_ARGUMENT` | 2 | 参数问题，看 `message`/`hint` |
+| `API_ERROR` | 5 | 随手记接口异常，`details.body` 是原始响应 |
+
+## 注意
+
+- 金额最多两位小数，必须为正；方向由 TYPE 决定。
+- 用户说"昨天午饭 30"这类话时，自己换算成具体日期时间传给 `-t`，并根据已有科目选择最贴切的二级科目；
+  不确定科目或账户时先列出候选问用户。
+- 删除和大批量修改属于不可逆操作，执行前向用户确认。
+- `feidee api PATH -d k=v` 可直接调用网页版接口，仅在现有命令不够用时用于探索。
