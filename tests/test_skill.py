@@ -610,3 +610,10 @@ def test_auto_refresh_never_downgrades_a_newer_install(capsys, monkeypatch, fake
     assert any_command(capsys) == [] and f.read_text(encoding="utf-8") == newer
     code, data = run_json(capsys, "skill", "install", "--agent", "claude")  # 显式安装仍然可以覆盖
     assert statuses(data) == {"claude": "updated"} and f.read_text(encoding="utf-8") == "# older skill\n"
+
+
+def test_version_comparison_ignores_suffixes():
+    from feidee_cli.skill import _is_older
+
+    assert _is_older("0.2.0", "0.3.0.dev1") and _is_older("0.9.0", "0.10.0")
+    assert not _is_older("0.3.0", "0.3.0.dev1") and not _is_older("0.3.0", "weird")

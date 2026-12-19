@@ -459,3 +459,37 @@ def test_cli_rejects_files_that_are_not_plans(capsys, cli_app, tmp_path):
     path.write_text("[]", encoding="utf-8")
     code, _, err = run(capsys, "reconcile", "apply", str(path))
     assert code == 2 and "不是" in json.loads(err)["error"]["message"]
+
+
+def test_bill_times_are_zero_padded_and_validated():
+    raw = [
+        {"date": "2026-12-05", "time": "8:30:00", "amount": 1},
+        {"date": "2026-12-05 9:05", "amount": 1},
+        {"date": "2026-12-05", "time": "12:00", "amount": 1},
+    ]
+    rows = rec.normalize_rows(raw, "招行信用卡")
+    assert [r["time"] for r in rows] == ["08:30", "09:05", "12:00"]
+    spec, missing = rec.base_add_spec({**rows[0], "category": "餐饮"}, CARD)
+    assert spec["time"] == "2026-12-05 08:30" and not missing
+    with pytest.raises(InvalidArgument) as e:
+        rec.normalize_rows([{"date": "2026-12-05", "time": "25:00", "amount": 1}], "招行信用卡")
+    assert e.value.details["errors"][0]["row"] == 1
+
+
+def test_a_manual_entry_made_after_the_plan_is_not_claimed(tmp_path):
+    app = FakeApp()
+    bill = [{"date": "2026-12-05", "amount": 50, "category": "交通", "description": "地铁"}]
+    plan = plan_of(app, bill)
+    app.txs.append(tx("manual", "2026-12-05", 50.0, memo="打车"))  # 用户在两步之间手动记的另一笔
+    app.txs[-1]["category"] = {"id": "c-traffic", "name": "交通"}
+    out = apply(app, plan, tmp_path / "plan.json", accept={"add"})
+    assert out["counts"] == {"added": 1} and len(app.submitted) == 1
+
+
+def test_plan_write_errors_are_structured(capsys, cli_app, tmp_path):
+    bill = tmp_path / "bill.json"
+    bill.write_text(json.dumps(ACCEPTANCE_BILL, ensure_ascii=False), encoding="utf-8")
+    target = tmp_path / "missing-dir" / "plan.json"
+    code, _, err = run(capsys, "reconcile", "plan", str(bill), "-a", "招行信用卡", "--save", str(target))
+    error = json.loads(err)["error"]
+    assert code == 1 and "写入计划文件" in error["message"] and error["details"]["path"] == str(target)

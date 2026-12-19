@@ -76,9 +76,13 @@ def current_version() -> str:
 
 
 def _version_key(version: Any) -> tuple[int, ...] | None:
-    """「0.3.0」→ (0, 3, 0)；不是纯数字版本号（如开发版后缀）时返回 None，表示无法比较。"""
-    parts = str(version or "").split(".")
-    return tuple(int(p) for p in parts) if parts and all(p.isdigit() for p in parts) else None
+    """「0.3.0」→ (0, 3, 0)；「0.3.0.dev1」只取数字前缀 (0, 3, 0)；完全无法解析时返回 None（不比较）。"""
+    parts: list[int] = []
+    for p in str(version or "").split("."):
+        if not p.isdigit():
+            break
+        parts.append(int(p))
+    return tuple(parts) if parts else None
 
 
 def _is_older(version: str, than: Any) -> bool:

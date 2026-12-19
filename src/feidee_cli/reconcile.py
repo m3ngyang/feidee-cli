@@ -138,13 +138,23 @@ def _bill_date(v: Any, label: str) -> tuple[date, str | None]:
     try:
         if m:
             d = date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-            hhmm = f"{int(m.group(4)):02d}:{m.group(5)}" if m.group(4) else None
+            hhmm = _bill_time(f"{m.group(4)}:{m.group(5)}") if m.group(4) else None
             return d, hhmm
         if re.fullmatch(r"\d{8}", s):
             return date(int(s[:4]), int(s[4:6]), int(s[6:])), None
     except ValueError:
         pass
     raise InvalidArgument(f"{label}无效: {s}", hint="格式 YYYY-MM-DD")
+
+
+def _bill_time(v: str | None) -> str | None:
+    """交易时间 → 补零的 HH:MM（接受 8:30、08:30、8:30:00）；无效时报错。"""
+    if v is None:
+        return None
+    m = re.fullmatch(r"(\d{1,2}):(\d{2})(?::\d{2})?", v)
+    if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+        raise InvalidArgument(f"交易时间无效: {v}", hint="格式 HH:MM")
+    return f"{int(m.group(1)):02d}:{m.group(2)}"
 
 
 def normalize_rows(raw_rows: list[dict[str, Any]], default_account: str | None) -> list[dict[str, Any]]:
@@ -157,9 +167,7 @@ def normalize_rows(raw_rows: list[dict[str, Any]], default_account: str | None) 
         try:
             d, hhmm = _bill_date(f.get("date"), "交易日")
             post = _bill_date(f["post_date"], "入账日")[0] if _clean(f.get("post_date")) else None
-            t = _clean(f.get("time")) or hhmm
-            if t and not re.fullmatch(r"\d{1,2}:\d{2}(:\d{2})?", t):
-                raise InvalidArgument(f"交易时间无效: {t}", hint="格式 HH:MM")
+            t = _bill_time(_clean(f.get("time"))) or hhmm
             amount = _bill_amount(f.get("amount"))
             ttype = _clean(f.get("type"))
             if ttype:
@@ -175,7 +183,7 @@ def normalize_rows(raw_rows: list[dict[str, Any]], default_account: str | None) 
                 "id": _clean(f.get("id")),
                 "date": d.isoformat(),
                 "post_date": post.isoformat() if post else None,
-                "time": t[:5] if t else None,
+                "time": t,
                 "amount": amount,
                 "currency": (_clean(f.get("currency")) or "").upper() or None,
                 "original_amount": abs(_bill_amount(orig)) if orig else None,
@@ -615,16 +623,24 @@ def save_plan(path: str | Path, plan: dict[str, Any]) -> None:
     """原子写入：先写临时文件再替换，中途出错不会留下半个计划文件。"""
     p = Path(path)
     data = json.dumps(plan, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+    tmp: str | None = None
     try:
+        fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(data)
         os.replace(tmp, p)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+    except BaseException as e:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        if isinstance(e, OSError):
+            raise FeideeError(
+                f"写入计划文件 {p} 失败: {e.strerror or e}",
+                hint="检查计划文件所在目录是否存在、可写，以及磁盘空间",
+                path=str(p),
+            ) from e
         raise
 
 
@@ -831,16 +847,22 @@ def _describe(entry: dict[str, Any], action: dict[str, Any], built: Any) -> dict
 
 
 def _matches_spec(tx: dict[str, Any], preview: dict[str, Any]) -> bool:
-    """新出现的流水与这次要补记的完全相同（类型、账户、金额、日期）。"""
+    """新出现的流水与这次要补记的完全相同（类型、账户、金额、日期、科目、备注）。
+
+    比较得足够严格，避免把用户在生成计划后手动记的另一笔同日同额流水误当成上次已提交的补记。
+    """
     if tx.get("type") != preview.get("type") or not _same_money(models.money(tx.get("amount")), preview["amount"]):
         return False
     if str(tx.get("time"))[:10] != str(preview.get("time"))[:10]:
         return False
     if _ref_id(tx.get("account")) != _ref_id(preview.get("account")):
         return False
-    if preview.get("type") == "transfer" and _ref_id(tx.get("to_account")) != _ref_id(preview.get("to_account")):
+    if preview.get("type") == "transfer":
+        if _ref_id(tx.get("to_account")) != _ref_id(preview.get("to_account")):
+            return False
+    elif _ref_id(tx.get("category")) != _ref_id(preview.get("category")):
         return False
-    return True
+    return (tx.get("memo") or "").strip() == (preview.get("memo") or "").strip()
 
 
 def _find_tx(app: Any, tx_id: str, days: list[str]) -> dict[str, Any]:
