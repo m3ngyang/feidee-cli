@@ -33,22 +33,42 @@
 
 需要 Python ≥ 3.10。
 
+### 从 PyPI 安装
+
 ```bash
-git clone <this repo> feidee-cli && cd feidee-cli
-python3 -m venv .venv && .venv/bin/pip install -e '.[png]'
-ln -s "$PWD/.venv/bin/feidee" ~/.local/bin/feidee   # 或其他在 PATH 里的目录
+pip install feidee-cli
 ```
 
-也可以用 `pipx install '.[png]'`。`[png]` 用于生成二维码 PNG（Pillow）；不装时二维码保存为 SVG。
+或用 [pipx](https://pipx.pypa.io/) 安装到独立环境（推荐，`feidee` 命令直接进入 PATH，不影响其他 Python 项目）：
+
+```bash
+pipx install feidee-cli
+```
+
+想让登录二维码同时保存为 PNG 图片时，加上 `[png]` 安装 Pillow：`pip install 'feidee-cli[png]'`
+（或 `pipx install 'feidee-cli[png]'`）；不装时二维码图片保存为 SVG，终端里的字符二维码不受影响。
+
+升级：`pip install -U feidee-cli` 或 `pipx upgrade feidee-cli`。
+
+### 从源码安装
+
+```bash
+git clone https://github.com/m3ngyang/feidee-cli.git && cd feidee-cli
+pipx install '.[png]'              # 或 python3 -m venv .venv && .venv/bin/pip install -e '.[png]'
+```
 
 ## 登录
 
 ```bash
-feidee auth login --open     # 弹出二维码，用随手记 App 扫码并确认
+feidee auth login            # 在终端里直接显示二维码，用随手记 App 扫码并确认
+feidee auth login --open     # 另外用系统看图程序弹出二维码图片
 feidee auth status           # 检查登录状态
 ```
 
-- 二维码 60 秒过期，CLI 会自动换新码（`--open` 时会重新弹出）。
+- 在交互式终端里运行时，二维码直接以字符画显示，颜色固定为白底黑码，深色、浅色主题都能扫；
+  设置 `NO_COLOR` 时改为不带颜色的纯字符（适合深色背景）。Agent 等非交互环境默认不打印字符二维码，
+  可用 `--ascii` 强制打印，或用 `--open` 弹出图片；二维码图片的路径也会出现在 `qr` 事件里。
+- 二维码 60 秒过期，CLI 会自动换新码（字符二维码会重新打印，`--open` 时会重新弹出）。
 - 进度以 JSON 行写到 stderr（`{"event":"qr","file":...}` → `scanned` → `confirmed`），方便 Agent 转告用户。
 - 会话保存在 `~/.config/feidee-cli/session.json`（权限 600），可用 `FEIDEE_HOME` 改位置。网页会话过期后会自动
   通过 SSO 续期；续不上时命令返回 `AUTH_REQUIRED`，重新扫码即可。
@@ -153,7 +173,7 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 
 ## 给 Agent 用
 
-[`skills/feidee/SKILL.md`](skills/feidee/SKILL.md) 是写给 Agent 的使用说明（流程、常用命令、错误处理）。
+[`skills/feidee/SKILL.md`](https://github.com/m3ngyang/feidee-cli/blob/main/skills/feidee/SKILL.md) 是写给 Agent 的使用说明（流程、常用命令、错误处理）。
 在 Claude Code 中安装为个人 skill：
 
 ```bash
@@ -228,6 +248,7 @@ make install                 # pip install -e '.[dev]'（含 pytest、responses�
 make test                    # 离线测试，用 responses 模拟 sui.com / yun.feidee.net
 make lint                    # black --check（行宽 120，见 pyproject.toml）
 make format                  # black 格式化
+make build                   # 打包 sdist + wheel 到 dist/ 并 twine check
 pre-commit install           # 可选：提交前自动跑 black
 feidee -v tx list            # -v 打印 HTTP 调试日志（已脱敏）
 ```
@@ -239,9 +260,6 @@ CI（`.github/workflows/ci.yml`）在 push 到 main 和每个 PR 上运行：
 | `lint` | `black --check .`（black 24.8.0） |
 | `unit-test` | Python 3.10 / 3.11 / 3.12 / 3.13 上运行 `pytest`，并冒烟测试 `feidee --help` |
 | `pr-agent` | 用 [PR-Agent](https://github.com/qodo-ai/pr-agent) 自动 describe / review / improve PR。需要在仓库 Settings → Secrets and variables → Actions 配置 secret `PR_AGENT_KEY` 和 variables `PR_AGENT_API`、`PR_AGENT_MODEL`、`PR_AGENT_MAX_TOKENS`；未配置时自动跳过 |
-
-参考：[go-http/feidee](https://github.com/go-http/feidee)（Go 版经典账本 API 的早期实现）、
-[HADB/feidee-auto-bot](https://github.com/HADB/feidee-auto-bot)（神象云记账接口的用法）。
 
 ## License
 

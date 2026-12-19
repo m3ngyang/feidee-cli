@@ -1,14 +1,31 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "feidee-cli"
-version = "0.1.0"
+dynamic = ["version"]  # 唯一来源：src/feidee_cli/__init__.py 的 __version__
 description = "随手记 (sui.com / Feidee) 非官方命令行工具，面向 AI Agent 设计：JSON 输出、名称解析、可预演写操作"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["随手记", "feidee", "sui.com", "bookkeeping", "accounting", "cli", "ai-agent"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: End Users/Desktop",
+  "Natural Language :: Chinese (Simplified)",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Office/Business :: Financial :: Accounting",
+  "Topic :: Utilities",
+]
 dependencies = [
   "requests>=2.31",
   "beautifulsoup4>=4.12",
@@ -18,13 +35,21 @@ dependencies = [
 
 [project.optional-dependencies]
 png = ["pillow>=10"]
-dev = ["pytest>=8", "responses>=0.25", "pillow>=10", "black==24.8.0"]
+dev = ["pytest>=8", "responses>=0.25", "pillow>=10", "black==24.8.0", "build>=1.2", "twine>=5"]
+
+[project.urls]
+Homepage = "https://github.com/m3ngyang/feidee-cli"
+Repository = "https://github.com/m3ngyang/feidee-cli"
+Issues = "https://github.com/m3ngyang/feidee-cli/issues"
 
 [project.scripts]
 feidee = "feidee_cli.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "feidee_cli.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

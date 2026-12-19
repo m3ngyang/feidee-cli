@@ -1,0 +1,84 @@
+name: Release
+
+# 发布到 PyPI：在 GitHub 上发布一个 Release（tag 形如 v0.1.0，需与 src/feidee_cli/__init__.py 的 __version__ 一致）。
+# 手动运行（Actions → Release → Run workflow）只发布到 TestPyPI，用来预演。
+# 认证用 PyPI Trusted Publishing（OIDC），仓库里不保存任何 token；首次使用前需在 PyPI / TestPyPI 配置 trusted publisher。
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: pyproject.toml
+      - name: Install dependencies
+        run: pip install -e '.[dev]'
+      - name: Run unit tests
+        run: pytest tests/
+      - name: Check tag matches package version
+        if: github.event_name == 'release'
+        run: |
+          VERSION=$(python -c "import feidee_cli; print(feidee_cli.__version__)")
+          if [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} does not match package version v${VERSION}"
+            exit 1
+          fi
+      - name: Build distributions
+        run: python -m build
+      - name: Check distributions
+        run: twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-testpypi:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/feidee-cli
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          # 同一版本只能上传一次；重复预演时跳过已存在的文件
+          skip-existing: true
+
+  publish-pypi:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/feidee-cli
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

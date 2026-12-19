@@ -290,3 +290,63 @@ def test_store_writes_leave_no_temp_files(tmp_path):
     assert st.cache_get("k", 60) == {"i": 2} and st.load_session()["x"] == 2
     assert not [p for p in tmp_path.rglob("*") if p.name.endswith(".tmp")]
     assert oct((tmp_path / "session.json").stat().st_mode & 0o777) == "0o600"
+
+
+# ---------- terminal QR ----------
+
+
+def _decode_terminal_qr(text: str) -> list[list[bool]]:
+    """把半块字符二维码还原成「是否为暗模块」矩阵（True=暗）。"""
+    import re
+
+    rows: list[list[bool]] = []
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
+        top, bottom = [], []
+        for ch in line:
+            # 亮模块画成实心（白），暗模块留空（黑）
+            top.append(ch in ("\u00a0", " ", "\u2584"))  # 上半为暗：全空 或 下半块
+            bottom.append(ch in ("\u00a0", " ", "\u2580"))  # 下半为暗：全空 或 上半块
+        rows += [top, bottom]
+    return rows
+
+
+@pytest.mark.parametrize("color", [True, False])
+def test_terminal_qr_polarity_matches_qr_matrix(color):
+    import qrcode
+
+    from feidee_cli.cli import render_terminal_qr
+
+    content = "https://login.sui.com/api/qrcode_forward.do?type=1&uuid=0123456789abcdef0123456789abcdef"
+    text = render_terminal_qr(content, color=color)
+    assert ("\x1b[" in text) is color  # 只有 color 模式带 ANSI 颜色
+    qr = qrcode.QRCode(border=2)
+    qr.add_data(content)
+    qr.make(fit=True)
+    matrix = [[bool(m) for m in row] for row in qr.get_matrix()]  # 公开 API，含四周静区，True=暗
+    grid = _decode_terminal_qr(text)
+    # 整个画面（含静区）每个模块的黑白都要与二维码一致（暗=暗），扫码器才能识别
+    assert grid[: len(matrix)] == matrix
+    # 行数为奇数时渲染会补一行，补的这行必须是亮的（相当于加宽静区）
+    assert all(not any(row) for row in grid[len(matrix) :])
+    # 静区必须是亮的
+    assert not any(matrix[0]) and not any(row[0] for row in matrix)
+
+
+def test_terminal_qr_color_mode_pins_colors():
+    from feidee_cli.cli import render_terminal_qr
+
+    text = render_terminal_qr("hello", color=True)
+    assert "\x1b[48;5;232m" in text and "\x1b[38;5;255m" in text  # 固定黑底、白前景
+
+
+def test_version_is_single_sourced():
+    import re
+    from pathlib import Path
+
+    import feidee_cli
+
+    pyproject = (Path(__file__).parent.parent / "pyproject.toml").read_text()
+    project = pyproject.split("[project]", 1)[1].split("\n[", 1)[0]  # 只看 [project] 表
+    assert 'dynamic = ["version"]' in project and not re.search(r"^version\s*=", project, re.M)
+    assert 'version = { attr = "feidee_cli.__version__" }' in pyproject
+    assert re.fullmatch(r"\d+\.\d+\.\d+([ab]|rc)?\d*", feidee_cli.__version__)
