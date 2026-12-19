@@ -1,0 +1,114 @@
+{
+ "pageNo": 1,
+ "pageCount": 1,
+ "income": 8000.0,
+ "payout": 57.5,
+ "symbol": "¥",
+ "beginDate": "2026.12.01",
+ "endDate": "2026.12.19",
+ "groups": [
+  {
+   "income": 0,
+   "payout": 32.5,
+   "list": [
+    {
+     "tranId": 5001,
+     "tranType": 1,
+     "tranName": "支出",
+     "categoryId": 101,
+     "categoryName": "早午晚餐",
+     "account": 13,
+     "buyerAcount": "微信钱包",
+     "buyerAcountId": 13,
+     "sellerAcount": "",
+     "sellerAcountId": 22,
+     "itemAmount": 32.5,
+     "currencyAmount": 32.5,
+     "memo": "牛肉面",
+     "memberId": 31,
+     "memberName": "本人",
+     "projectId": 0,
+     "projectName": "",
+     "url": "",
+     "date": {
+      "time": 1797652800000,
+      "year": 126,
+      "month": 11,
+      "date": 19,
+      "hours": 12,
+      "minutes": 0,
+      "seconds": 0
+     },
+     "sId": "5001",
+     "transferStoreId": 0
+    }
+   ]
+  },
+  {
+   "income": 8000,
+   "payout": 25,
+   "list": [
+    {
+     "tranId": 5002,
+     "tranType": 5,
+     "tranName": "收入",
+     "categoryId": 301,
+     "categoryName": "工资收入",
+     "account": 12,
+     "buyerAcount": "招商银行",
+     "buyerAcountId": 12,
+     "itemAmount": 8000,
+     "currencyAmount": 8000,
+     "memo": "12月工资",
+     "memberId": 0,
+     "projectId": 0,
+     "date": {
+      "time": 1796868000000
+     },
+     "sId": "5002",
+     "transferStoreId": 0,
+     "sellerAcountId": 0,
+     "sellerAcount": ""
+    },
+    {
+     "tranId": 5003,
+     "tranType": 2,
+     "tranName": "转账",
+     "categoryId": 0,
+     "buyerAcount": "招商银行",
+     "buyerAcountId": 12,
+     "sellerAcount": "微信钱包",
+     "sellerAcountId": 13,
+     "itemAmount": 500,
+     "currencyAmount": 500,
+     "memo": "",
+     "date": {
+      "time": 1796868100000
+     },
+     "sId": "5003",
+     "transferStoreId": 0
+    },
+    {
+     "tranId": 5004,
+     "tranType": 1,
+     "tranName": "支出",
+     "categoryId": 201,
+     "categoryName": "打车租车",
+     "account": 11,
+     "buyerAcount": "现金",
+     "buyerAcountId": 11,
+     "itemAmount": 25,
+     "currencyAmount": 25,
+     "memo": "打车回家",
+     "date": {
+      "time": 1796868200000
+     },
+     "sId": "5004",
+     "transferStoreId": 0,
+     "sellerAcountId": 0,
+     "sellerAcount": ""
+    }
+   ]
+  }
+ ]
+}
