@@ -266,6 +266,7 @@ feidee-cli skill uninstall
   还是 `unmanaged`（不是 feidee-cli 装的），以及安装时的版本。
 - 经由符号链接时（skill 目录本身，或 `~/.claude/skills` 这类上级目录是链接，例如指向 dotfiles 或源码仓库）：可以新建，
   但不是 feidee-cli 装的已有内容**不覆盖、不删除**，需要时加 `--force`。
+  `SKILL.md` 本身是链接时同样不会被自动更新，`--force` 只替换或删除链接本身，不改动链接指向的文件。
 - 先检查所有目标，有任何一个无法安装（例如目标位置是文件）就报错，且不做任何修改。
 - 新开一个 agent 会话后生效。
 

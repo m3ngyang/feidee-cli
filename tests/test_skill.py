@@ -484,3 +484,68 @@ def test_event_output_failure_does_not_break_commands(capsys, monkeypatch, fake_
     monkeypatch.setattr(output_mod, "event", broken_event)
     code, out, err = run(capsys, "tx", "add", "payout", "0", "-c", "x", "-a", "y")
     assert code == 2 and "INVALID_ARGUMENT" in err  # 命令照常给出自己的结果
+
+
+def test_failed_unlink_during_swap_leaves_no_temp_dir(capsys, monkeypatch, fake_home, tmp_path):
+    target = tmp_path / "repo-skill"
+    target.mkdir()
+    (target / "SKILL.md").write_text("source", encoding="utf-8")
+    link = fake_home / ".claude/skills/feidee-cli"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self, *args, **kwargs):
+        if self == link:
+            raise PermissionError("simulated failure")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    code, out, err = run(capsys, "skill", "install", "--agent", "claude", "--force")
+    assert code == 1 and link.is_symlink() and os.readlink(link) == str(target)
+    assert [p.name for p in link.parent.iterdir()] == ["feidee-cli"]  # 临时目录没有残留
+
+
+def _link_skill_file(skill_dir, tmp_path):
+    """把 skill 目录里的 SKILL.md 换成指向仓库原稿的符号链接（例如开发时只链接这一个文件）。"""
+    source = tmp_path / "repo" / "SKILL.md"
+    source.parent.mkdir()
+    source.write_text("my source copy", encoding="utf-8")
+    f = skill_dir / "SKILL.md"
+    if f.exists() or f.is_symlink():
+        f.unlink()
+    f.symlink_to(source)
+    return f, source
+
+
+def test_symlinked_skill_file_is_never_auto_replaced(capsys, monkeypatch, fake_home, tmp_path):
+    run_json(capsys, "skill", "install", "--agent", "claude")
+    f, source = _link_skill_file(fake_home / ".claude/skills/feidee-cli", tmp_path)
+    new_text = upgrade(monkeypatch)
+    events = any_command(capsys)
+    assert [e["event"] for e in events] == ["warning"] and events[0]["paths"] == [str(f.parent)]
+    assert f.is_symlink() and source.read_text(encoding="utf-8") == "my source copy"
+
+    code, data = run_json(capsys, "skill", "status", "--agent", "claude")
+    assert data["results"][0]["state"] == "modified" and data["results"][0]["target"] == str(source)
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")
+    assert statuses(data) == {"claude": "skipped_modified"} and f.is_symlink()
+
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude", "--force")
+    assert statuses(data) == {"claude": "updated"}
+    assert not f.is_symlink() and f.read_text(encoding="utf-8") == new_text  # 只替换链接本身
+    assert source.read_text(encoding="utf-8") == "my source copy"
+
+
+def test_foreign_symlinked_skill_file_is_kept(capsys, fake_home, tmp_path):
+    skill_dir = fake_home / ".claude/skills/feidee-cli"
+    skill_dir.mkdir(parents=True)
+    f, source = _link_skill_file(skill_dir, tmp_path)
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")
+    assert statuses(data) == {"claude": "skipped_unmanaged"} and f.is_symlink()
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
+    assert statuses(data) == {"claude": "skipped_unmanaged"} and f.is_symlink()
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude", "--force")
+    assert statuses(data) == {"claude": "removed"} and not skill_dir.exists()
+    assert source.read_text(encoding="utf-8") == "my source copy"  # 只删除链接，原稿不受影响

@@ -18,6 +18,7 @@
 - ``unmanaged``：不是 feidee-cli 装的（如 ``npx skills``、手动复制），内容不同 —— 不覆盖，``--force`` 接管。
 
 经由符号链接时（skill 目录本身或上级目录是链接，例如指向源码仓库）同样只改动 feidee-cli 自己装、且未被改动的内容。
+``SKILL.md`` 本身是链接时一律视为 ``modified`` / ``unmanaged``，绝不自动覆盖。
 """
 
 from __future__ import annotations
@@ -113,6 +114,9 @@ def _state(base: Path, path: Path, text: str, record: dict[str, Any] | None) -> 
     if path.exists() and not path.is_dir():
         return {"state": "not_a_directory", **extra}
     f = path / "SKILL.md"
+    if f.is_symlink():
+        # feidee-cli 只写普通文件、从不创建链接：SKILL.md 是链接一定是用户自己的配置，绝不自动覆盖
+        return {"state": "modified" if record else "unmanaged", "target": os.readlink(f), **extra}
     if not f.is_file():
         return {"state": "not_installed", **extra}
     try:
@@ -210,7 +214,12 @@ def install(
         if st["state"] != "symlink" and (blocker := _blocking_ancestor(path)):
             raise InvalidArgument(f"{blocker} 不是目录，无法在其下安装，未做任何修改")
         skill_file = path / "SKILL.md"
-        if st["state"] != "symlink" and skill_file.exists() and not skill_file.is_file():
+        if (
+            st["state"] != "symlink"
+            and not skill_file.is_symlink()
+            and skill_file.exists()
+            and not skill_file.is_file()
+        ):
             raise InvalidArgument(f"{skill_file} 已存在且不是普通文件，未做任何修改")
         plans.append((key, path, st))
 
@@ -259,14 +268,15 @@ def _replace_symlink_with_copy(path: Path, text: str) -> None:
     except BaseException:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
-    path.unlink()  # 只删除链接本身，不碰链接指向的文件
     try:
+        path.unlink()  # 只删除链接本身，不碰链接指向的文件
         os.replace(tmp_dir, path)
     except BaseException:
-        try:
-            os.symlink(link_target, path)  # 换上失败：把原链接放回去
-        except OSError:
-            pass
+        if not path.exists() and not path.is_symlink():
+            try:
+                os.symlink(link_target, path)  # 换上失败：把原链接放回去
+            except OSError:
+                pass
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
 
@@ -360,7 +370,12 @@ def auto_refresh(store: Store | None = None) -> dict[str, list[str]]:
             path = Path(key)
             f = path / "SKILL.md"
             try:
-                if path.is_symlink() or not f.is_file():
+                if path.is_symlink():
+                    continue
+                if f.is_symlink():
+                    modified.append(str(path))  # 用户把 SKILL.md 换成了链接：不覆盖
+                    continue
+                if not f.is_file():
                     continue
                 try:
                     content = f.read_text(encoding="utf-8")
