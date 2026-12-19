@@ -256,7 +256,8 @@ feidee skill uninstall
 ```
 
 - 说明随 CLI 版本发布，升级 feidee 后再运行一次 `feidee skill install` 即可同步更新。
-- 目标是符号链接时（例如链接到源码仓库）默认跳过，不会改写链接指向的文件；`--force` 替换为独立副本。
+- 经由符号链接时（skill 目录本身，或 `~/.claude/skills` 这类上级目录是链接，例如指向 dotfiles 或源码仓库）：可以新建，但**不覆盖、不删除已有内容**，需要时加 `--force`。
+- 先检查所有目标，有任何一个无法安装（例如目标位置是文件）就报错，且不做任何修改。
 - 新开一个 agent 会话后生效。
 
 也可以不装 feidee，直接用 [`npx skills`](https://github.com/vercel-labs/skills) 从 GitHub 安装到任意支持 skill 的 agent

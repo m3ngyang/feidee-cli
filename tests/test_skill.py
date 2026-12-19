@@ -159,3 +159,64 @@ def test_uninstall_keeps_foreign_files_and_only_unlinks_symlinks(capsys, fake_ho
 def test_show_prints_raw_markdown(capsys):
     code, out, _ = run(capsys, "skill", "show")
     assert code == 0 and out == skill_text() and out.startswith("---\nname: feidee\n")
+
+
+# ---------------- review: all-or-nothing & symlinked parent dirs ----------------
+
+
+def test_install_is_all_or_nothing(capsys, fake_home):
+    # 第二个目标是文件：报错，且第一个目标也不能被写入
+    blocker = fake_home / ".agents/skills/feidee"
+    blocker.parent.mkdir(parents=True)
+    blocker.write_text("not a directory")
+    code, out, err = run(capsys, "skill", "install")
+    assert code == 2 and "不是目录" in err
+    assert not (fake_home / ".claude/skills/feidee").exists()
+    assert blocker.read_text() == "not a directory"
+
+
+def _link_skills_dir_to_repo(fake_home, tmp_path, existing: str | None):
+    """模拟 ~/.claude/skills -> 某个仓库里的 skills 目录（dotfiles 或源码仓库常见做法）。"""
+    repo_skills = tmp_path / "repo" / "skills"
+    repo_skills.mkdir(parents=True)
+    if existing is not None:
+        (repo_skills / "feidee").mkdir()
+        (repo_skills / "feidee" / "SKILL.md").write_text(existing, encoding="utf-8")
+    (fake_home / ".claude").mkdir()
+    (fake_home / ".claude/skills").symlink_to(repo_skills)
+    return repo_skills
+
+
+def test_symlinked_parent_new_install_goes_through(capsys, fake_home, tmp_path):
+    repo_skills = _link_skills_dir_to_repo(fake_home, tmp_path, existing=None)
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")
+    r = data["results"][0]
+    assert r["status"] == "installed" and r["via_symlink"].endswith(f"-> {repo_skills}")
+    assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == skill_text()
+
+
+def test_symlinked_parent_existing_content_is_not_overwritten(capsys, fake_home, tmp_path):
+    repo_skills = _link_skills_dir_to_repo(fake_home, tmp_path, existing="developer's newer draft")
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")
+    assert statuses(data) == {"claude": "skipped_symlink"}
+    assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == "developer's newer draft"
+    code, data = run_json(capsys, "skill", "status", "--agent", "claude")
+    assert data["results"][0]["state"] == "outdated" and "via_symlink" in data["results"][0]
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude", "--force")
+    assert statuses(data) == {"claude": "updated"}
+    assert (repo_skills / "feidee" / "SKILL.md").read_text(encoding="utf-8") == skill_text()
+
+
+def test_symlinked_parent_up_to_date_is_unchanged(capsys, fake_home, tmp_path):
+    _link_skills_dir_to_repo(fake_home, tmp_path, existing=skill_text())
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")
+    assert statuses(data) == {"claude": "unchanged"}
+
+
+def test_uninstall_does_not_delete_through_symlinked_parent(capsys, fake_home, tmp_path):
+    repo_skills = _link_skills_dir_to_repo(fake_home, tmp_path, existing=skill_text())
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
+    assert statuses(data) == {"claude": "skipped_symlink"} and (repo_skills / "feidee" / "SKILL.md").exists()
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude", "--force")
+    assert statuses(data) == {"claude": "removed"} and not (repo_skills / "feidee").exists()
+    assert repo_skills.exists() and (fake_home / ".claude/skills").is_symlink()  # 链接和上级目录本身保留

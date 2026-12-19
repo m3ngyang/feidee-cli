@@ -705,7 +705,11 @@ def _skill_target_options(f):
 
 @skill.command("install", context_settings=CTX)
 @_skill_target_options
-@click.option("--force", is_flag=True, help="目标是符号链接时，替换为独立副本（不会改动链接指向的文件）")
+@click.option(
+    "--force",
+    is_flag=True,
+    help="经由符号链接时也写入：skill 目录本身是链接则替换为独立副本；上级目录是链接则覆盖已有内容",
+)
 def skill_install(agent: str, project: bool, directory: Path | None, force: bool) -> None:
     """安装或更新 skill。升级 feidee 后再运行一次即可让说明与 CLI 版本保持一致。"""
     results = skill_mod.install(agent, project, directory, force)
@@ -721,9 +725,10 @@ def skill_install(agent: str, project: bool, directory: Path | None, force: bool
 
 @skill.command("uninstall", context_settings=CTX)
 @_skill_target_options
-def skill_uninstall(agent: str, project: bool, directory: Path | None) -> None:
+@click.option("--force", is_flag=True, help="经由符号链接目录（如 ~/.claude/skills 是链接）时也删除")
+def skill_uninstall(agent: str, project: bool, directory: Path | None, force: bool) -> None:
     """卸载 skill。目录里有其他文件时保留不动；符号链接只删除链接本身。"""
-    output.emit_json({"skill": skill_mod.NAME, "results": skill_mod.uninstall(agent, project, directory)})
+    output.emit_json({"skill": skill_mod.NAME, "results": skill_mod.uninstall(agent, project, directory, force)})
 
 
 @skill.command("status", context_settings=CTX)
