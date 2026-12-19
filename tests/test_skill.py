@@ -285,7 +285,7 @@ def test_symlinked_parent_new_install_goes_through(capsys, fake_home, tmp_path):
 def test_symlinked_parent_existing_content_is_not_overwritten(capsys, fake_home, tmp_path):
     repo_skills = _link_skills_dir_to_repo(fake_home, tmp_path, existing="developer's newer draft")
     code, data = run_json(capsys, "skill", "install", "--agent", "claude")
-    assert statuses(data) == {"claude": "skipped_symlink"}
+    assert statuses(data) == {"claude": "skipped_symlink"} and "覆盖链接目标" in data["results"][0]["hint"]
     assert (repo_skills / "feidee-cli" / "SKILL.md").read_text(encoding="utf-8") == "developer's newer draft"
     code, data = run_json(capsys, "skill", "status", "--agent", "claude")
     assert data["results"][0]["state"] == "unmanaged" and "via_symlink" in data["results"][0]
@@ -304,6 +304,8 @@ def test_uninstall_does_not_delete_through_symlinked_parent(capsys, fake_home, t
     repo_skills = _link_skills_dir_to_repo(fake_home, tmp_path, existing=skill_text())
     code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
     assert statuses(data) == {"claude": "skipped_symlink"} and (repo_skills / "feidee-cli" / "SKILL.md").exists()
+    skipped = data["results"][0]
+    assert "via_symlink" in skipped and "不只是链接" in skipped["hint"]  # 不能误导成「只删除链接」
     code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude", "--force")
     assert statuses(data) == {"claude": "removed"} and not (repo_skills / "feidee-cli").exists()
     assert repo_skills.exists() and (fake_home / ".claude/skills").is_symlink()  # 链接和上级目录本身保留

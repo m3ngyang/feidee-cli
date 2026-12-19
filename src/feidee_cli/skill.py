@@ -44,19 +44,21 @@ TARGETS: dict[str, tuple[str, str]] = {
 AGENT_CHOICES = ["all", *TARGETS]
 
 HINTS = {
-    (
-        "install",
-        "symlink",
-    ): "经由符号链接（可能指向源码仓库），且不是 feidee-cli 安装的原样内容，为避免改写原文件已跳过；确认无误后用 --force",
+    # skill 目录本身是符号链接（一定是用户自己的配置）
+    ("install", "symlink"): "skill 目录本身是符号链接（可能指向源码仓库），已跳过；"
+    "用 --force 会以独立副本替换这个链接，链接指向的文件不受影响",
+    ("uninstall", "symlink"): "这是符号链接（可能指向源码仓库），不是 feidee-cli 安装的，已保留；"
+    "确认要删除时用 --force（只删除链接本身）",
+    # 上级目录是符号链接：这里的内容就是链接目标里的真实文件
+    ("install", "via_symlink"): "上级目录是符号链接（可能指向源码仓库），且这里不是 feidee-cli 安装的原样内容，"
+    "为避免改写原文件已跳过；--force 会直接覆盖链接目标里的 SKILL.md，确认无误再用",
+    ("uninstall", "via_symlink"): "上级目录是符号链接（可能指向源码仓库），这里的内容不是 feidee-cli 安装的，已保留；"
+    "--force 会删除链接目标里的这个目录（不只是链接），确认无误再用",
     ("install", "modified"): "这份说明在安装后被修改过，为保留你的修改已跳过；用 --force 覆盖为当前版本",
     (
         "install",
         "unmanaged",
     ): "这份说明不是 feidee-cli skill install 安装的（可能来自 npx skills 或手动复制），已跳过；用 --force 接管",
-    (
-        "uninstall",
-        "symlink",
-    ): "这是符号链接（可能指向源码仓库），不是 feidee-cli 安装的，已保留；确认要删除时用 --force（只删除链接本身）",
     ("uninstall", "modified"): "这份说明在安装后被修改过，为保留你的修改未删除；用 --force 删除",
     ("uninstall", "unmanaged"): "这份说明不是 feidee-cli skill install 安装的，未删除；用 --force 删除",
 }
@@ -164,8 +166,10 @@ def _remember(records: dict[str, Any], path: Path, text: str) -> None:
 
 
 def _skip(action: str, entry: dict[str, Any], state: str, via: str | None) -> dict[str, Any]:
-    reason = "symlink" if via and state == "unmanaged" else state
-    return {**entry, "status": f"skipped_{reason}", "hint": HINTS[(action, reason)]}
+    if via and state == "unmanaged":
+        # 经由上级目录的链接：状态同样是 skipped_symlink，但 --force 改动的是链接目标里的真实内容，提示要说清楚
+        return {**entry, "status": "skipped_symlink", "via_symlink": via, "hint": HINTS[(action, "via_symlink")]}
+    return {**entry, "status": f"skipped_{state}", "hint": HINTS[(action, state)]}
 
 
 def status(
