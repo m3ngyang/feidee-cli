@@ -1006,7 +1006,8 @@ def reconcile_apply(state: State, plan_file: Path, accept: tuple[str, ...], dry_
     if state.book is None:
         state.book = str(book["id"])
     app = state.app
-    book_id = app.ensure_book(for_write=not dry_run)
+    # dry-run 也要在计划绑定的账本上解析科目、账户；for_write=True 只切换账本，不写数据
+    book_id = app.ensure_book(for_write=True)
     if str(book_id) != str(book.get("id")):
         raise InvalidArgument(
             f"计划是为账本「{book.get('name') or book.get('id')}」生成的，与当前选择的账本不同",

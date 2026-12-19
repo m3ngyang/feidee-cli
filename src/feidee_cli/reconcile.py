@@ -556,7 +556,12 @@ def _near_candidates(
             elif abs(amount - target) <= target * tolerance:
                 diffs["amount"] = {"bill": target, "ledger": amount}
         elif window < abs(off) <= window + NEAR_EXTRA_DAYS and same_cur and _same_money(amount, target):
-            diffs["date"] = {"bill": row["date"], "ledger": str(tx.get("time"))[:10], "days": off}
+            diffs["date"] = {
+                "bill": row["date"],
+                **({"post_date": row["post_date"]} if row.get("post_date") else {}),
+                "ledger": str(tx.get("time"))[:10],
+                "days": off,  # 相对交易日与入账日中较近的那一天
+            }
         if diffs:
             out.append(_brief(tx, date_offset=off, diffs=diffs))
     out.sort(key=lambda c: (abs(c["date_offset"]), c.get("time") or ""))

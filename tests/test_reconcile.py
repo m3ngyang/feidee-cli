@@ -636,3 +636,10 @@ def test_cli_apply_table_shows_actions_and_results(capsys, cli_app, tmp_path):
     assert code == 0 and out.count("planned") == 2 and out.count("add") >= 2
     code, out, _ = run(capsys, "reconcile", "apply", str(path), "--accept", "add", "-o", "table")
     assert code == 0 and out.count("added") == 2 and "new-" in out
+
+
+def test_date_differences_include_the_posting_date():
+    app = FakeApp([tx("late", "2026-12-21", 66.0)])
+    plan = plan_of(app, [{"date": "2026-12-12", "post_date": "2026-12-14", "amount": 66.0}])
+    diff = plan["rows"][0]["candidates"][0]["diffs"]["date"]
+    assert diff == {"bill": "2026-12-12", "post_date": "2026-12-14", "ledger": "2026-12-21", "days": 7}
