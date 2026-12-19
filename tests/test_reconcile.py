@@ -826,3 +826,64 @@ def test_tolerance_bounds_match_the_documented_range(tolerance, ok):
     else:
         with pytest.raises(InvalidArgument):
             plan_of(app, [{"date": "2026-12-10", "amount": 145}], tolerance=tolerance)
+
+
+def test_both_sides_of_a_recorded_transfer_match_the_same_transaction():
+    app = FakeApp([tx("repay", "2026-12-20", 1000.0, type_="transfer", account=DEBIT, to_account=CARD)])
+    bill = [
+        {"account": "工资卡", "date": "2026-12-20", "amount": 1000, "type": "transfer"},  # 储蓄卡转出
+        {"account": "招行信用卡", "date": "2026-12-20", "amount": -1000},  # 信用卡还款入账
+    ]
+    plan = rec.build_plan(app, bill)
+    assert statuses(plan) == ["matched", "matched"]
+    assert [r["match"]["id"] for r in plan["rows"]] == ["repay", "repay"]
+
+
+def test_both_sides_of_an_unrecorded_transfer_are_added_once(tmp_path):
+    app = FakeApp()
+    bill = [
+        {
+            "account": "工资卡",
+            "date": "2026-12-20",
+            "amount": 1000,
+            "type": "transfer",
+            "counter_account": "招行信用卡",
+        },
+        {
+            "account": "招行信用卡",
+            "date": "2026-12-21",
+            "amount": -1000,
+            "type": "transfer",
+            "counter_account": "工资卡",
+        },
+    ]
+    plan = rec.build_plan(app, bill)
+    assert statuses(plan) == ["to_add", "to_add"]
+    assert plan["rows"][1]["suggested"] is None and plan["rows"][1]["paired_with"] == 1
+    out = apply(app, plan, tmp_path / "p.json", accept={"add"})
+    assert out["counts"] == {"added": 1} and len(app.submitted) == 1
+
+
+def test_currency_check_uses_the_account_actually_written(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-05", "amount": 20, "currency": "USD", "description": "App Store"}])
+    plan["rows"][0]["decision"] = {"add": {"account": "美元卡", "category": "餐饮"}}  # 改记到美元账户：不需要换算
+    out = apply(app, plan, tmp_path / "a.json")
+    assert out["counts"] == {"added": 1} and app.submitted[-1]["amount"] == 20
+
+    plan = plan_of(app, [{"date": "2026-12-06", "amount": 145, "category": "餐饮"}])  # 人民币账单
+    plan["rows"][0]["decision"] = {"add": {"account": "美元卡"}}  # 改记到美元账户：必须给出美元金额
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, plan, tmp_path / "b.json")
+    assert "USD" in e.value.details["errors"][0]["message"]
+
+
+@pytest.mark.parametrize("text, amount", [("1,234.50", 1234.5), ("12,345,678.9", 12345678.9), ("-1,000", -1000.0)])
+def test_thousands_separators_are_accepted(text, amount):
+    assert rec._bill_amount(text) == amount
+
+
+@pytest.mark.parametrize("text", ["35,00", "1.234,56", "1,23", "12,3456.00"])
+def test_comma_decimals_are_rejected(text):
+    with pytest.raises(InvalidArgument):
+        rec._bill_amount(text)

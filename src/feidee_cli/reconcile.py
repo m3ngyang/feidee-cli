@@ -120,10 +120,15 @@ def _bill_amount(v: Any) -> float:
     s = _clean(v)
     if s is None:
         raise InvalidArgument("缺少金额")
-    # 去掉千分位、货币符号（含 HK$、S$ 等前缀）和独立的三字母币种代码；CR/DR 等其他标记保留，交给下面报错
-    t = re.sub(r"[A-Za-z]{0,3}[$¥￥€£₩₹฿]|(?<![A-Za-z])[A-Za-z]{3}(?![A-Za-z])|[,\s]", "", s)
+    # 去掉货币符号（含 HK$、S$ 等前缀）、独立的三字母币种代码和空白；CR/DR 等其他标记保留，交给下面报错
+    t = re.sub(r"[A-Za-z]{0,3}[$¥￥€£₩₹฿]|(?<![A-Za-z])[A-Za-z]{3}(?![A-Za-z])|\s", "", s)
     negative = t.startswith("-") or t.endswith("-") or (t.startswith("(") and t.endswith(")"))
     t = t.strip("-+()")
+    if "," in t:
+        # 只接受千分位（1,234.50）；35,00、1.234,56 这类逗号小数格式含义不明确，直接报错，避免读错金额
+        if not re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", t):
+            raise InvalidArgument(f"金额格式无法识别: {s}", hint="使用 1234.50 或 1,234.50 这种格式（小数点为 .）")
+        t = t.replace(",", "")
     try:
         amount = round(float(t), 2)
     except ValueError:
@@ -384,8 +389,9 @@ def build_plan(
     txs = ledger.transactions(account_ids, begin, end)
     by_id = {str(t["id"]): t for t in txs}
 
-    # 每行的精确候选：同账户、方向/类型相符、同币种、结算金额相同、日期在窗口内
-    exact: dict[str, list[str]] = {}
+    # 每行的精确候选：同账户、方向/类型相符、同币种、结算金额相同、日期在窗口内。
+    # 候选以 (流水 ID, 账户 ID) 表示：一笔转账的转出、转入两侧可以分别对应账单里不同账户的一行
+    exact: dict[str, list[tuple[str, str]]] = {}
     for row in rows:
         acc = accounts[row_key(row)]
         acc_id = str(acc["id"])
@@ -398,40 +404,43 @@ def build_plan(
                 continue
             amount, tx_cur = side
             if _same_money(amount, abs(row["amount"])) and (not cur or not tx_cur or cur == _cur(tx_cur)):
-                found.append(str(tx["id"]))
-        found.sort(key=lambda i: (abs(_offset(row, by_id[i]) or 0), by_id[i].get("time") or ""))
+                found.append((str(tx["id"]), acc_id))
+        found.sort(key=lambda s: (abs(_offset(row, by_id[s[0]]) or 0), by_id[s[0]].get("time") or ""))
         exact[row_key(row)] = found
 
     # 一对一分配：只有一个候选的行先认领；多行共享同一组候选且行数不少于候选数时按时间顺序对应
     assigned: dict[str, tuple[str, str]] = {}  # row key -> (tx id, 依据)
-    claimed: set[str] = set()
+    claimed: set[tuple[str, str]] = set()  # 已被认领的 (流水 ID, 账户 ID)
     keyed = {row_key(r): r for r in rows}
 
-    def free(key: str) -> list[str]:
-        return [i for i in exact[key] if i not in claimed]
+    def free(key: str) -> list[tuple[str, str]]:
+        return [slot for slot in exact[key] if slot not in claimed]
 
     progress = True
     while progress:
         progress = False
         for key in keyed:
             if key not in assigned and len(free(key)) == 1:
-                tx_id = free(key)[0]
-                assigned[key] = (tx_id, "同账户、同币种、金额相同、日期在窗口内的唯一流水")
-                claimed.add(tx_id)
+                slot = free(key)[0]
+                assigned[key] = (slot[0], "同账户、同币种、金额相同、日期在窗口内的唯一流水")
+                claimed.add(slot)
                 progress = True
         if progress:
             continue
-        groups: dict[frozenset[str], list[str]] = defaultdict(list)
+        groups: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
         for key in keyed:
             if key not in assigned and len(free(key)) >= 2:
                 groups[frozenset(free(key))].append(key)
         for ids, keys in groups.items():
             if len(keys) >= len(ids):
                 ordered_rows = sorted(keys, key=lambda k: (keyed[k]["date"], keyed[k]["time"] or "", keyed[k]["row"]))
-                ordered_txs = sorted(ids, key=lambda i: by_id[i].get("time") or "")
-                for key, tx_id in zip(ordered_rows, ordered_txs):
-                    assigned[key] = (tx_id, f"账单中有 {len(keys)} 行同日同额，与 {len(ids)} 笔流水按时间顺序一一对应")
-                    claimed.add(tx_id)
+                ordered_txs = sorted(ids, key=lambda slot: by_id[slot[0]].get("time") or "")
+                for key, slot in zip(ordered_rows, ordered_txs):
+                    assigned[key] = (
+                        slot[0],
+                        f"账单中有 {len(keys)} 行同日同额，与 {len(ids)} 笔流水按时间顺序一一对应",
+                    )
+                    claimed.add(slot)
                 progress = True
                 break
 
@@ -457,7 +466,7 @@ def build_plan(
                 {"action": "append_memo", "tx_id": tx["id"], "text": text, "memo": memo} if memo else None
             )
         elif len(free(key)) >= 2:
-            cands = [_brief(by_id[i], date_offset=_offset(row, by_id[i])) for i in free(key)]
+            cands = [_brief(by_id[i], date_offset=_offset(row, by_id[i])) for i, _ in free(key)]
             entry.update(
                 status="ambiguous",
                 basis=f"有 {len(cands)} 笔流水的账户、币种、金额都相符，无法确定是哪一笔",
@@ -482,24 +491,31 @@ def build_plan(
                     suggested=None,
                 )
             else:
-                taken = [i for i in exact[key] if i in claimed]
+                taken = {i for i, a in exact[key] if (i, a) in claimed}
                 basis = "账本里没有对应的流水"
                 if taken:
-                    rows_of = [str(keyed[k]["row"]) for k, (i, _) in assigned.items() if i in taken]
+                    rows_of = [
+                        str(keyed[k]["row"])
+                        for k, (i, _) in assigned.items()
+                        if i in taken and str(accounts[k]["id"]) == acc_id
+                    ]
                     basis = f"相符的流水已对应到第 {', '.join(rows_of)} 行，这一行是另一笔"
                 entry.update(status="to_add", basis=basis, suggested=_suggest_add(app, row, acc))
         entry["decision"] = None
         entry["result"] = None
         plan_rows.append(entry)
 
+    _pair_transfer_sides(plan_rows, ledger, window)
+
     # 账本里有、账单里没有的流水（只列账单日期范围内、涉及这些账户的）
     span_begin = min(date.fromisoformat(r["date"]) for r in rows)
     span_end = max(date.fromisoformat(r.get("post_date") or r["date"]) for r in rows)
     listed = {str(c["id"]) for r in plan_rows for c in r.get("candidates") or []}  # 已作为某行的候选列出
+    claimed_ids = {i for i, _ in claimed}
     ledger_only = []
     for tx in txs:
         td = _tx_date(tx)
-        if str(tx["id"]) in claimed | listed or td is None or not span_begin <= td <= span_end:
+        if str(tx["id"]) in claimed_ids | listed or td is None or not span_begin <= td <= span_end:
             continue
         if tx.get("type") not in ("payout", "income", "transfer"):
             continue
@@ -527,6 +543,43 @@ def build_plan(
     }
 
 
+def _pair_transfer_sides(plan_rows: list[dict[str, Any]], ledger: Ledger, window: int) -> None:
+    """账单同时包含一笔转账的两侧（例如储蓄卡转出、信用卡还款入账）且都待补记时，只建议补记前一行。"""
+
+    def ends(entry: dict[str, Any]) -> tuple[str, str, float, date] | None:
+        sug = entry.get("suggested") or {}
+        spec = sug.get("transaction") or {}
+        if entry["status"] != "to_add" or sug.get("action") != "add" or spec.get("type") != "transfer":
+            return None
+        try:
+            src = str(ledger.account(str(spec["account"]))["id"])
+            dst = str(ledger.account(str(spec["to_account"]))["id"])
+        except (KeyError, FeideeError):
+            return None
+        amount = spec.get("amount", spec.get("to_amount"))
+        return src, dst, round(float(amount), 2), date.fromisoformat(entry["bill"]["date"])
+
+    seen: list[tuple[dict[str, Any], tuple[str, str, float, date]]] = []
+    for entry in plan_rows:
+        e = ends(entry)
+        if e is None:
+            continue
+        twin = next(
+            (
+                first
+                for first, f in seen
+                if f[:3] == e[:3] and abs((f[3] - e[3]).days) <= window and not first.get("paired_with")
+            ),
+            None,
+        )
+        if twin is None:
+            seen.append((entry, e))
+            continue
+        entry["suggested"] = None
+        entry["paired_with"] = twin["bill"]["row"]
+        entry["basis"] = f"与第 {twin['bill']['row']} 行是同一笔转账的两侧，补记第 {twin['bill']['row']} 行即可"
+
+
 def _book_info(app: Any, book_id: Any) -> dict[str, Any]:
     sel = app.selected_book()
     if sel and str(sel.get("id")) == str(book_id):
@@ -545,13 +598,13 @@ def _near_candidates(
     cur: str | None,
     window: int,
     tolerance: float,
-    claimed: set[str],
+    claimed: set[tuple[str, str]],
 ) -> list[dict[str, Any]]:
     """有差异的候选：金额接近（或等于原币金额）且日期在窗口内，或金额相同但日期稍远。"""
     target = abs(row["amount"])
     out = []
     for tx in txs:
-        if str(tx["id"]) in claimed:
+        if (str(tx["id"]), acc_id) in claimed:
             continue
         side = _side(row, tx, acc_id)
         off = _offset(row, tx)
@@ -622,27 +675,42 @@ def _transfer_sides(d: str, account_id: str, counter: str | None) -> dict[str, s
     return {"to_account": account_id, **({"account": counter} if counter else {})}
 
 
-def _incoming_cross_currency(app: Any, spec: dict[str, Any], acc: dict[str, Any]) -> tuple[str, str] | None:
-    """补记的是转入账单账户、且两侧币种不同的转账时，返回 (转出币种, 转入币种)。
+def _account_currency(app: Any, query: Any) -> str | None:
+    if not query:
+        return None
+    try:
+        return _cur(app.lookup("account", str(query)).get("currency"))
+    except FeideeError:
+        return None  # 账户解析的问题由 build_tx 报告
+
+
+def _incoming_cross_currency(app: Any, spec: dict[str, Any], bill: dict[str, Any]) -> tuple[str, str] | None:
+    """补记的是转入账单侧账户（存入方向的转账）、且两侧币种不同时，返回 (转出币种, 转入币种)。
 
     这时账单上的金额是转入金额（to_amount），转出账户的金额（amount）账单里没有，需要另外给出。
     """
     if models.norm_type(str(spec.get("type") or "")) != "transfer" or not spec.get("account"):
         return None
-    if str(spec.get("to_account")) != str(acc["id"]):
+    if direction({**bill, "type": "transfer"}) != "credit":
         return None
-    try:
-        src = app.lookup("account", str(spec["account"]))
-    except FeideeError:
-        return None  # 账户解析的问题由 build_tx 报告
-    a, b = _cur(src.get("currency")), _cur(acc.get("currency"))
+    a, b = _account_currency(app, spec.get("account")), _account_currency(app, spec.get("to_account"))
     return (a, b) if a and b and a != b else None
+
+
+def _bill_side(spec: dict[str, Any], bill: dict[str, Any], incoming_cross: bool) -> tuple[Any, str]:
+    """账单金额落在哪个账户、哪个字段上：(账户, "amount" 或 "to_amount")。"""
+    if (
+        models.norm_type(str(spec.get("type") or "")) == "transfer"
+        and direction({**bill, "type": "transfer"}) == "credit"
+    ):
+        return spec.get("to_account"), "to_amount" if incoming_cross else "amount"
+    return spec.get("account"), "amount"
 
 
 def _suggest_add(app: Any, row: dict[str, Any], acc: dict[str, Any]) -> dict[str, Any]:
     spec, missing = base_add_spec(row, acc)
     sug: dict[str, Any] = {"action": "add", "transaction": spec}
-    if not missing and (cross := _incoming_cross_currency(app, spec, acc)):
+    if not missing and (cross := _incoming_cross_currency(app, spec, row)):
         spec["to_amount"] = spec.pop("amount")
         missing = ["amount"]
         sug["note"] = f"跨币种转入：账单金额是转入金额（{cross[1]}），还需要转出账户的金额 amount（{cross[0]}）"
@@ -896,7 +964,8 @@ def apply_plan(
         raise InvalidArgument(f"{len(errors)} 行的处理方式无效，未做任何修改", errors=errors)
 
     # 同一笔流水不能对应两行（已匹配的行、已处理的行、本次要 match / update / 补备注的行）
-    owner: dict[str, int] = {}
+    # 以 (流水 ID, 账户 ID) 为单位：一笔转账的两侧可以分别对应不同账户的一行
+    owner: dict[tuple[str, str], int] = {}
     for entry in rows:
         tx_id = None
         res = entry.get("result") or {}
@@ -908,11 +977,12 @@ def apply_plan(
             # 已匹配的流水归这一行（skip 也一样）；只有明确判定这一行是另一笔新消费（add）时才释放
             tx_id = str(entry["match"]["id"])
         if tx_id:
-            owner.setdefault(tx_id, entry["bill"]["row"])
+            owner.setdefault((tx_id, str(entry["account"]["id"])), entry["bill"]["row"])
     for entry, action in actions:
         tx_id = action.get("tx_id")
         if tx_id and action["action"] in ("match", "update", "append_memo"):
-            prev = owner.get(str(tx_id))
+            slot = (str(tx_id), str(entry["account"]["id"]))
+            prev = owner.get(slot)
             if prev is not None and prev != entry["bill"]["row"]:
                 errors.append(
                     {
@@ -921,7 +991,7 @@ def apply_plan(
                         "message": f"流水 {tx_id} 已对应到第 {prev} 行",
                     }
                 )
-            owner[str(tx_id)] = entry["bill"]["row"]
+            owner[slot] = entry["bill"]["row"]
     if errors:
         raise InvalidArgument(f"{len(errors)} 行与其他行冲突，未做任何修改", errors=errors)
 
@@ -930,19 +1000,22 @@ def apply_plan(
     for entry, action in actions:
         if action["action"] == "add":
             spec = action["transaction"]
-            bill_cur, acc_cur = _cur(entry["bill"].get("currency")), _cur(entry["account"].get("currency"))
-            if bill_cur and acc_cur and bill_cur != acc_cur and "amount" not in action.get("overrides", ()):
-                # 账单金额是 bill_cur，账户记的是 acc_cur：不能把账单金额原样记进去
+            overrides = action.get("overrides", ())
+            cross = _incoming_cross_currency(app, spec, entry["bill"])
+            # 账单金额记在实际写入的账单侧账户上：它的币种与账单币种不同时，必须显式给出换算后的金额
+            side_acc, field = _bill_side(spec, entry["bill"], cross is not None)
+            bill_cur = _cur(entry["bill"].get("currency")) or _cur(entry["account"].get("currency"))
+            side_cur = _account_currency(app, side_acc)
+            if bill_cur and side_cur and bill_cur != side_cur and field not in overrides:
                 errors.append(
                     {
                         "row": entry["bill"]["row"],
                         "code": "INVALID_ARGUMENT",
-                        "message": f"账单币种 {bill_cur} 与账户币种 {acc_cur} 不同，补记需要给出 {acc_cur} 金额",
-                        "hint": 'decision 里写 {"add": {"amount": 账户币种的金额, ...}}',
+                        "message": f"账单币种 {bill_cur} 与写入账户的币种 {side_cur} 不同，补记需要给出 {side_cur} 金额",
+                        "hint": f'decision 里写 {{"add": {{"{field}": {side_cur} 金额, ...}}}}',
                     }
                 )
                 continue
-            cross = _incoming_cross_currency(app, spec, entry["account"])
             if cross and "amount" not in action.get("overrides", ()):
                 errors.append(
                     {
@@ -1001,7 +1074,7 @@ def apply_plan(
                 pass
         all_targets = sorted(set().union(*add_targets.values()))
         snapshot = Ledger(app).transactions(all_targets, min(days), max(days))
-    claimed = set(owner)
+    claimed = {tx_id for tx_id, _ in owner}
 
     results = []
     for entry, action in actions:
