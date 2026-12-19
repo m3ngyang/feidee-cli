@@ -24,7 +24,7 @@
 | 币种 | 单币种 | 多币种：每笔流水带 `currency`，外币流水带 `book_amount`（按账本本位币折算） |
 | 导出 | `.xls`，同步返回 | `.xlsx`，服务端异步生成，会在网页端「数据导出」记录中留下一条 |
 
-`feidee books list` 会同时列出两类账本（`kind` 为 `classic` / `cloud`）。两类账本共用同一次扫码登录：
+`feidee-cli books list` 会同时列出两类账本（`kind` 为 `classic` / `cloud`）。两类账本共用同一次扫码登录：
 神象云的 token 用 login.sui.com 的登录会话自动换取并刷新。
 
 某一类账本暂时获取失败（如云端登录失效）时，`books list` 仍会返回另一类并给出警告；但此时**按名称**选择账本
@@ -40,7 +40,7 @@
 pip install feidee-cli
 ```
 
-或用 [pipx](https://pipx.pypa.io/) 安装到独立环境（推荐，`feidee` 命令直接进入 PATH，不影响其他 Python 项目）：
+或用 [pipx](https://pipx.pypa.io/) 安装到独立环境（推荐，`feidee-cli` 命令直接进入 PATH，不影响其他 Python 项目）：
 
 ```bash
 pipx install feidee-cli
@@ -50,6 +50,8 @@ pipx install feidee-cli
 （或 `pipx install 'feidee-cli[png]'`）；不装时二维码图片保存为 SVG，终端里的字符二维码不受影响。
 
 升级：`pip install -U feidee-cli` 或 `pipx upgrade feidee-cli`。
+
+> 从 0.2.0 起命令名为 `feidee-cli`（0.1.0 中是 `feidee`），与 PyPI 包名一致。
 
 ### 从源码安装
 
@@ -61,9 +63,9 @@ pipx install '.[png]'              # 或 python3 -m venv .venv && .venv/bin/pip 
 ## 登录
 
 ```bash
-feidee auth login            # 在终端里直接显示二维码，用随手记 App 扫码并确认
-feidee auth login --open     # 另外用系统看图程序弹出二维码图片
-feidee auth status           # 检查登录状态
+feidee-cli auth login            # 在终端里直接显示二维码，用随手记 App 扫码并确认
+feidee-cli auth login --open     # 另外用系统看图程序弹出二维码图片
+feidee-cli auth status           # 检查登录状态
 ```
 
 - 在交互式终端里运行时，二维码直接以字符画显示，颜色固定为白底黑码，深色、浅色主题都能扫；
@@ -73,48 +75,48 @@ feidee auth status           # 检查登录状态
 - 进度以 JSON 行写到 stderr（`{"event":"qr","file":...}` → `scanned` → `confirmed`），方便 Agent 转告用户。
 - 会话保存在 `~/.config/feidee-cli/session.json`（权限 600），可用 `FEIDEE_HOME` 改位置。网页会话过期后会自动
   通过 SSO 续期；续不上时命令返回 `AUTH_REQUIRED`，重新扫码即可。
-- 备选：`feidee auth login --method password`（读取 `FEIDEE_USERNAME` / `FEIDEE_PASSWORD` 或交互输入），
-  或 `feidee auth import-cookies`（粘贴浏览器里 www.sui.com 的 Cookie 头）。
+- 备选：`feidee-cli auth login --method password`（读取 `FEIDEE_USERNAME` / `FEIDEE_PASSWORD` 或交互输入），
+  或 `feidee-cli auth import-cookies`（粘贴浏览器里 www.sui.com 的 Cookie 头）。
 
 ## 用法
 
 ```bash
-feidee books list -o table              # 账本列表（经典 + 神象云）
-feidee books use 我的云账本                # 设为默认账本；单次可用 -b 账本名 覆盖
-feidee categories --type payout --tree  # 支出科目（记账用二级科目）
-feidee accounts                         # 账户
+feidee-cli books list -o table              # 账本列表（经典 + 神象云）
+feidee-cli books use 我的云账本                # 设为默认账本；单次可用 -b 账本名 覆盖
+feidee-cli categories --type payout --tree  # 支出科目（记账用二级科目）
+feidee-cli accounts                         # 账户
 
 # 记账：TYPE 为 payout / income / transfer（也接受 支出 / 收入 / 转账），金额为正数
-feidee tx add payout 32.5 -c 晚餐 -a 招商银行 -m 牛肉面 -t "2026-12-19 12:30"
-feidee tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
-feidee tx add transfer 500 -a 招商银行 --to-account 微信钱包
-feidee tx add payout 18 -c 日常饮食/晚餐 -a 现金 --dry-run   # 同名科目用 一级/二级
-feidee tx add transfer 100 -a DBS --to-account 招行 --to-amount 530   # 神象云跨币种转账；不给 --to-amount 时按实时汇率换算
+feidee-cli tx add payout 32.5 -c 晚餐 -a 招商银行 -m 牛肉面 -t "2026-12-19 12:30"
+feidee-cli tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
+feidee-cli tx add transfer 500 -a 招商银行 --to-account 微信钱包
+feidee-cli tx add payout 18 -c 日常饮食/晚餐 -a 现金 --dry-run   # 同名科目用 一级/二级
+feidee-cli tx add transfer 100 -a DBS --to-account 招行 --to-amount 530   # 神象云跨币种转账；不给 --to-amount 时按实时汇率换算
 
 # 批量记账：JSON 数组或 JSONL；先全部校验，有任何错误则一条都不提交
-feidee tx batch items.jsonl --dry-run
+feidee-cli tx batch items.jsonl --dry-run
 
 # 查询 / 修改 / 删除
-feidee tx list --month this -o table
-feidee tx list --from 2026-01-01 --to 2026-06-30 --type payout -c 日常饮食 -k 外卖 --limit 20
-feidee tx get 1234567890123456 --date 2026-12-12
-feidee tx update 1234567890123456 --amount 40 -m 加了个蛋 --date 2026-12-12
-feidee tx delete 1234567890123456 --dry-run   # 预览将删除的账本和 ID
-feidee tx delete 1234567890123456 --yes
+feidee-cli tx list --month this -o table
+feidee-cli tx list --from 2026-01-01 --to 2026-06-30 --type payout -c 日常饮食 -k 外卖 --limit 20
+feidee-cli tx get 1234567890123456 --date 2026-12-12
+feidee-cli tx update 1234567890123456 --amount 40 -m 加了个蛋 --date 2026-12-12
+feidee-cli tx delete 1234567890123456 --dry-run   # 预览将删除的账本和 ID
+feidee-cli tx delete 1234567890123456 --yes
 
 # 报表
-feidee report monthly --year 2026            # 每月收入 / 支出 / 结余
-feidee report category --month last          # 按科目汇总
-feidee report assets                         # 资产负债（各账户余额）
-feidee report account 招商银行 --month this   # 单账户每日流入 / 流出 / 余额
+feidee-cli report monthly --year 2026            # 每月收入 / 支出 / 结余
+feidee-cli report category --month last          # 按科目汇总
+feidee-cli report assets                         # 资产负债（各账户余额）
+feidee-cli report account 招商银行 --month this   # 单账户每日流入 / 流出 / 余额
 
 # 导出 Excel
-feidee export                                # 当前账本全部流水
-feidee export --from 2026-01-01 --to 2026-12-31 --type payout
+feidee-cli export                                # 当前账本全部流水
+feidee-cli export --from 2026-01-01 --to 2026-12-31 --type payout
 
 # 现有命令不够用时，直接调接口
-feidee api /tally/new.rmi -d opt=someYearSum -d beginYear=2026 -d endYear=2026             # 经典
-feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d scene=Common      # 神象云（自动签名）
+feidee-cli api /tally/new.rmi -d opt=someYearSum -d beginYear=2026 -d endYear=2026             # 经典
+feidee-cli -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d scene=Common      # 神象云（自动签名）
 ```
 
 `-o table` 输出给人看的表格；`-b/--book` 和 `-o` 写在子命令前后都可以。
@@ -164,7 +166,7 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 | code | 退出码 | 含义 |
 |---|---|---|
 | `INVALID_ARGUMENT` | 2 | 参数错误（含命令行用法错误） |
-| `AUTH_REQUIRED` | 3 | 未登录或会话失效，需要 `feidee auth login` |
+| `AUTH_REQUIRED` | 3 | 未登录或会话失效，需要 `feidee-cli auth login` |
 | `NOT_FOUND` / `AMBIGUOUS` | 4 | 名称解析失败，`details.candidates` 给出候选 |
 | `API_ERROR` | 5 | 随手记接口返回异常，`details.body` 为原始响应 |
 | `NETWORK_ERROR` | 6 | 连不上随手记（DNS / 连接 / 超时），可稍后重试；只读请求已自动重试过一次，写请求不自动重试 |
@@ -232,14 +234,50 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 
 ## 给 Agent 用
 
-[`skills/feidee/SKILL.md`](https://github.com/m3ngyang/feidee-cli/blob/main/skills/feidee/SKILL.md) 是写给 Agent 的使用说明（流程、常用命令、错误处理）。
-在 Claude Code 中安装为个人 skill：
+feidee-cli 自带一份给 AI Agent 的使用说明（[Agent Skill](https://agentskills.io)，原稿在
+[`skills/feidee-cli/SKILL.md`](https://github.com/m3ngyang/feidee-cli/blob/main/skills/feidee-cli/SKILL.md)）：
+流程、常用命令、错误处理。装好 feidee-cli 后一条命令即可安装：
 
 ```bash
-mkdir -p ~/.claude/skills && ln -s "$PWD/skills/feidee" ~/.claude/skills/feidee
+feidee-cli skill install
 ```
 
-其他 Agent 框架可以把该文件内容放进系统提示，或直接让 Agent 读 `feidee --help`。
+默认装到两个位置，覆盖绝大多数 agent：
+
+| 位置 | 读取它的 agent |
+|---|---|
+| `~/.claude/skills/feidee-cli/` | Claude Code |
+| `~/.agents/skills/feidee-cli/` | Agent Skills 通用目录：Codex、Cursor、Gemini CLI、GitHub Copilot、OpenCode 等 |
+
+```bash
+feidee-cli skill install --agent claude      # 只装 Claude Code（--agent agents 只装通用目录）
+feidee-cli skill install --project           # 装到当前项目的 .claude/skills/ 和 .agents/skills/
+feidee-cli skill install --dir ~/my-skills   # 装到其他 agent 的 skills 目录
+feidee-cli skill status                      # 查看各位置是否已安装、是否与当前版本一致
+feidee-cli skill uninstall
+```
+
+- **自动更新**：说明随 CLI 版本发布。升级 feidee-cli 后，第一次运行任意 feidee-cli 命令时，由 `feidee-cli skill install`
+  安装且未被改动的副本会自动更新到新版本（stderr 输出 `skill_updated` 事件）。
+- **保留你的修改**：安装后被改过的副本不会被自动更新或覆盖，只在 stderr 给出提示；`install --force` 才覆盖。
+  不是 feidee-cli 装的副本（如 `npx skills` 装的、手动复制的）同样不动，`--force` 接管。
+  安装记录保存在 `~/.config/feidee-cli/skill-installs.json`。
+- `feidee-cli skill status` 显示每个位置是 `up_to_date`（最新）、`outdated`（旧版本，会自动更新）、`modified`（被修改过）
+  还是 `unmanaged`（不是 feidee-cli 装的），以及安装时的版本。
+- 经由符号链接时（skill 目录本身，或 `~/.claude/skills` 这类上级目录是链接，例如指向 dotfiles 或源码仓库）：可以新建，
+  但不是 feidee-cli 装的已有内容**不覆盖、不删除**，需要时加 `--force`。
+  `SKILL.md` 本身是链接时同样不会被自动更新，`--force` 只替换或删除链接本身，不改动链接指向的文件。
+- 先检查所有目标，有任何一个无法安装（例如目标位置是文件）就报错，且不做任何修改。
+- 新开一个 agent 会话后生效。
+
+也可以不装 feidee-cli，直接用 [`npx skills`](https://github.com/vercel-labs/skills) 从 GitHub 安装到任意支持 skill 的 agent
+（需要 Node.js，装的是 GitHub 上最新的说明）：
+
+```bash
+npx skills add m3ngyang/feidee-cli -g
+```
+
+不支持 skill 的 agent：`feidee-cli skill show` 会打印 SKILL.md 原文，可以放进它的系统提示词或项目的 `AGENTS.md`。
 
 ## 设计
 
@@ -249,11 +287,12 @@ app.py        业务层：账本选择与分派、元数据缓存、名称解析
 cloud_book.py 神象云账本的元数据、流水增删改查、报表、导出（输出与经典账本同结构）
 cloud.py      神象云 HTTP：token 换取与刷新、请求签名
 client.py     经典账本 HTTP：登录（扫码/密码/SSO 续期）、网页版接口调用、错误识别
-parsing.py   HTML 解析：账本、科目/账户/商家/成员/项目、导出链接
-models.py    把原始数据整理成稳定的 JSON 结构；日期时间处理
-resolver.py  名称 → ID（精确匹配、一级/二级、歧义与候选）
-jsonish.py   解析随手记返回的 JS 字面量（如 {result:'ok'}）
-store.py     ~/.config/feidee-cli 下的会话、配置、缓存
+parsing.py    HTML 解析：账本、科目/账户/商家/成员/项目、导出链接
+models.py     把原始数据整理成稳定的 JSON 结构；日期时间处理
+resolver.py   名称 → ID（精确匹配、一级/二级、歧义与候选）
+jsonish.py    解析随手记返回的 JS 字面量（如 {result:'ok'}）
+store.py      ~/.config/feidee-cli 下的会话、配置、缓存
+skill.py      安装随包发布的 Agent Skill（feidee-cli skill install / status / uninstall）
 ```
 
 ### 经典账本接口
@@ -308,8 +347,9 @@ make test                    # 离线测试，用 responses 模拟 sui.com / yun
 make lint                    # black --check（行宽 120，见 pyproject.toml）
 make format                  # black 格式化
 make build                   # 打包 sdist + wheel 到 dist/ 并 twine check
+make sync-skill              # 修改 skills/feidee-cli/SKILL.md 后，同步到随包发布的副本
 pre-commit install           # 可选：提交前自动跑 black
-feidee -v tx list            # -v 打印 HTTP 调试日志（已脱敏）
+feidee-cli -v tx list            # -v 打印 HTTP 调试日志（已脱敏）
 ```
 
 CI（`.github/workflows/ci.yml`）在 push 到 main 和每个 PR 上运行：
@@ -317,7 +357,7 @@ CI（`.github/workflows/ci.yml`）在 push 到 main 和每个 PR 上运行：
 | Job | 内容 |
 |---|---|
 | `lint` | `black --check .`（black 24.8.0） |
-| `unit-test` | Python 3.10 / 3.11 / 3.12 / 3.13 上运行 `pytest`，并冒烟测试 `feidee --help` |
+| `unit-test` | Python 3.10 / 3.11 / 3.12 / 3.13 上运行 `pytest`，并冒烟测试 `feidee-cli --help` |
 | `pr-agent` | 用 [PR-Agent](https://github.com/qodo-ai/pr-agent) 自动 describe / review / improve PR。需要在仓库 Settings → Secrets and variables → Actions 配置 secret `PR_AGENT_KEY` 和 variables `PR_AGENT_API`、`PR_AGENT_MODEL`、`PR_AGENT_MAX_TOKENS`；未配置时自动跳过 |
 
 ## License

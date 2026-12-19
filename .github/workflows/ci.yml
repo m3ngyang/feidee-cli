@@ -52,7 +52,7 @@ jobs:
         # 测试全部离线：sui.com / yun.feidee.net 由 responses 模拟，不需要账号或网络
         run: pytest tests/
       - name: Smoke test CLI entry point
-        run: feidee --help
+        run: feidee-cli --help
 
   pr-agent:
     needs: unit-test

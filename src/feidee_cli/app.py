@@ -114,7 +114,7 @@ class App:
         hint = "账本列表不完整（部分账本获取失败），为避免选错同名账本已停止；修复后重试，或用账本 ID 指定"
         details = {k: v for k, v in e.details.items() if k != "hint"}
         if isinstance(e, AuthRequired):
-            return AuthRequired(e.message, hint=f"运行 `feidee auth login` 重新登录；{hint}", **details)
+            return AuthRequired(e.message, hint=f"运行 `feidee-cli auth login` 重新登录；{hint}", **details)
         return type(e)(e.message, hint=hint, **details)
 
     def selected_book(self) -> dict[str, Any] | None:
@@ -160,7 +160,8 @@ class App:
         current = next((b["id"] for b in self.client.list_books() if b.get("current")), None)
         if current is None:
             raise ApiError(
-                "无法确认经典网页版的当前账本，已取消操作", hint="用 -b 指定账本，或用 `feidee books use` 设置默认账本"
+                "无法确认经典网页版的当前账本，已取消操作",
+                hint="用 -b 指定账本，或用 `feidee-cli books use` 设置默认账本",
             )
         self.store.update_session(server_book_id=current)
         return current
@@ -391,10 +392,10 @@ class App:
             if not spec.get("category"):
                 raise InvalidArgument(
                     f"{'支出' if kind == 'payout' else '收入'}需要 --category",
-                    hint="用 `feidee categories --type %s` 查看" % kind,
+                    hint="用 `feidee-cli categories --type %s` 查看" % kind,
                 )
             if not spec.get("account"):
-                raise InvalidArgument("需要 --account", hint="用 `feidee accounts` 查看")
+                raise InvalidArgument("需要 --account", hint="用 `feidee-cli accounts` 查看")
             cat = self.lookup("category", str(spec["category"]), cat_type=kind, leaf_only=True)
             acc = self.lookup("account", str(spec["account"]))
             form["category"], form["account"] = str(cat["id"]), str(acc["id"])
@@ -661,10 +662,10 @@ def prevalidate_tx(spec: dict[str, Any]) -> None:
         if not spec.get("category"):
             raise InvalidArgument(
                 f"{'支出' if kind == 'payout' else '收入'}需要 --category",
-                hint=f"用 `feidee categories --type {kind}` 查看",
+                hint=f"用 `feidee-cli categories --type {kind}` 查看",
             )
         if not spec.get("account"):
-            raise InvalidArgument("需要 --account", hint="用 `feidee accounts` 查看")
+            raise InvalidArgument("需要 --account", hint="用 `feidee-cli accounts` 查看")
     if spec.get("to_amount") not in (None, ""):
         if kind != "transfer":
             raise InvalidArgument("--to-amount 只用于转账")

@@ -43,10 +43,14 @@ Repository = "https://github.com/m3ngyang/feidee-cli"
 Issues = "https://github.com/m3ngyang/feidee-cli/issues"
 
 [project.scripts]
-feidee = "feidee_cli.cli:main"
+feidee-cli = "feidee_cli.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# Agent Skill 随包发布，供 `feidee-cli skill install` 使用；原稿是 skills/feidee-cli/SKILL.md（`make sync-skill` 同步）
+feidee_cli = ["skill_data/SKILL.md"]
 
 [tool.setuptools.dynamic]
 version = { attr = "feidee_cli.__version__" }

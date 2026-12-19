@@ -335,10 +335,10 @@ class CloudBook:
             if not spec.get("category"):
                 raise InvalidArgument(
                     f"{'支出' if kind == 'payout' else '收入'}需要 --category",
-                    hint=f"用 `feidee categories --type {kind}` 查看",
+                    hint=f"用 `feidee-cli categories --type {kind}` 查看",
                 )
             if not spec.get("account"):
-                raise InvalidArgument("需要 --account", hint="用 `feidee accounts` 查看")
+                raise InvalidArgument("需要 --account", hint="用 `feidee-cli accounts` 查看")
             cat = self.app.lookup("category", str(spec["category"]), cat_type=kind, leaf_only=True)
             acc = self.app.lookup("account", str(spec["account"]))
             body.update(amount=f"{amount:.2f}", category={"id": cat["id"]}, account={"id": acc["id"]})
@@ -380,7 +380,7 @@ class CloudBook:
             "transaction": preview,
         }
         if new_id is None:
-            out["warning"] = "接口未返回新流水 ID，可用 `feidee tx list` 查看"
+            out["warning"] = "接口未返回新流水 ID，可用 `feidee-cli tx list` 查看"
         return out
 
     def update_tx(

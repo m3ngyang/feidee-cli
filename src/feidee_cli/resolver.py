@@ -25,12 +25,12 @@ KIND_LABEL = {
 
 
 LIST_COMMAND = {
-    "category": "feidee categories",
-    "account": "feidee accounts",
-    "member": "feidee members",
-    "project": "feidee projects",
-    "store": "feidee stores",
-    "book": "feidee books list",
+    "category": "feidee-cli categories",
+    "account": "feidee-cli accounts",
+    "member": "feidee-cli members",
+    "project": "feidee-cli projects",
+    "store": "feidee-cli stores",
+    "book": "feidee-cli books list",
 }
 
 
@@ -93,7 +93,7 @@ def resolve(
     raise NotFound(
         f"找不到{label}「{q}」",
         hint=(
-            f"用 `{LIST_COMMAND.get(kind, 'feidee meta')}` 查看可用{label}"
+            f"用 `{LIST_COMMAND.get(kind, 'feidee-cli meta')}` 查看可用{label}"
             if not fuzzy
             else "从候选中选择后用 ID 或准确名称重试"
         ),
