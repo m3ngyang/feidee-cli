@@ -1,6 +1,7 @@
 # feidee-cli
 
 [![CI](https://github.com/m3ngyang/feidee-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/m3ngyang/feidee-cli/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/feidee-cli)](https://pypi.org/project/feidee-cli/)
 
 随手记（[sui.com](https://www.sui.com)，飞德 Feidee）的非官方命令行工具，**为 AI Agent 设计**：
 
@@ -135,8 +136,29 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 成功时 JSON 写到 stdout，退出码 0。失败时写到 stderr：
 
 ```json
-{"error": {"code": "AMBIGUOUS", "message": "科目「其他」有 2 个匹配", "hint": "用 ID 或 `父类/子类` 写法指定",
-           "details": {"candidates": [{"id": 202, "name": "其他", "parent_name": "行车交通"}, ...]}}}
+{
+  "error": {
+    "code": "AMBIGUOUS",
+    "message": "科目「其他」有 2 个匹配",
+    "hint": "用 ID 或 `父类/子类` 写法指定",
+    "details": {
+      "candidates": [
+        {
+          "id": 202,
+          "name": "其他",
+          "type": "payout",
+          "parent_name": "行车交通"
+        },
+        {
+          "id": 501,
+          "name": "其他",
+          "type": "payout",
+          "parent_name": "其他杂项"
+        }
+      ]
+    }
+  }
+}
 ```
 
 | code | 退出码 | 含义 |
@@ -153,16 +175,53 @@ feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d
 流水对象（经典账本）：
 
 ```json
-{"id": 1234567890123456, "type": "payout", "type_name": "支出", "time": "2026-12-12T19:20:00+08:00",
- "amount": 32.5, "category": {"id": 101, "name": "晚餐"}, "account": {"id": 11, "name": "现金"},
- "to_account": null, "member": null, "project": null, "store": null, "memo": "牛肉面"}
+{
+  "id": 1234567890123456,
+  "type": "payout",
+  "type_name": "支出",
+  "time": "2026-12-15T19:20:00+08:00",
+  "amount": 32.5,
+  "category": {
+    "id": 101,
+    "name": "晚餐"
+  },
+  "account": {
+    "id": 11,
+    "name": "现金"
+  },
+  "to_account": null,
+  "member": null,
+  "project": null,
+  "store": null,
+  "memo": "牛肉面"
+}
 ```
 
 神象云账本结构相同，另有币种字段，ID 为字符串：
 
 ```json
-{"id": "1220000000000000001", "type": "payout", "type_name": "支出", "time": "2026-12-12T12:30:00+08:00",
- "amount": 20.0, "currency": "USD", "book_amount": 26.8, "category": {"id": "1200000000000000101", "name": "餐饮"}, ...}
+{
+  "id": "1220000000000000001",
+  "type": "payout",
+  "type_name": "支出",
+  "time": "2026-12-15T12:20:00+08:00",
+  "amount": 20.0,
+  "currency": "USD",
+  "category": {
+    "id": "1200000000000000101",
+    "name": "餐饮"
+  },
+  "account": {
+    "id": "1200000000000000201",
+    "name": "信用卡"
+  },
+  "to_account": null,
+  "member": null,
+  "project": null,
+  "store": null,
+  "memo": "午餐",
+  "book_amount": 26.8
+}
 ```
 
 `tx list` 的 `totals` 在神象云账本中按账本本位币汇总（外币用 `book_amount`，与随手记自己的统计一致），
