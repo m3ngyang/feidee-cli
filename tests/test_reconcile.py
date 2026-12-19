@@ -704,6 +704,9 @@ def test_a_decision_must_have_exactly_one_operation(tmp_path):
         lambda p: p["rows"][0]["suggested"].update({"tx_id": "b"}),  # 补备注指向别的流水
         lambda p: p["rows"][3].update({"candidates": [{"time": "x"}]}),
         lambda p: p["rows"][3].update({"candidates": "b,c"}),
+        lambda p: p["rows"][3]["candidates"][0].update({"time": "yesterday"}),
+        lambda p: p.update({"known_tx_ids": "a,b"}),
+        lambda p: p.pop("scanned_accounts"),
     ],
 )
 def test_malformed_plans_are_rejected(tmp_path, breakage):
@@ -770,3 +773,42 @@ def test_update_fields_must_be_a_list_of_names(tmp_path, fields):
     with pytest.raises(InvalidArgument):
         apply(app, plan, tmp_path / "plan.json")
     assert not app.updated
+
+
+def test_zero_original_amount_means_none():
+    rows = rec.normalize_rows(
+        [
+            {"date": "2026-12-05", "amount": 10, "original_amount": "0.00"},
+            {"date": "2026-12-05", "amount": 10, "original_amount": 0},
+            {"date": "2026-12-05", "amount": 145, "original_amount": "20", "original_currency": "usd"},
+        ],
+        "招行信用卡",
+    )
+    assert [r["original_amount"] for r in rows] == [None, None, 20.0]
+    with pytest.raises(InvalidArgument) as e:
+        rec.normalize_rows([{"date": "2026-12-05", "amount": 10, "original_amount": "abc"}], "招行信用卡")
+    assert "原币金额" in e.value.details["errors"][0]["message"]
+
+
+def test_cross_currency_transfer_in_needs_amount_even_with_to_amount(tmp_path):
+    app = FakeApp()
+    plan = plan_of(app, [{"date": "2026-12-20", "amount": -720, "type": "transfer"}])
+    plan["rows"][0]["decision"] = {"add": {"counter_account": "美元卡", "to_amount": 720}}
+    with pytest.raises(InvalidArgument) as e:
+        apply(app, plan, tmp_path / "p.json")
+    assert "跨币种转入" in e.value.details["errors"][0]["message"] and not app.submitted
+
+
+def test_recovery_snapshot_does_not_reach_today(tmp_path, monkeypatch):
+    app = FakeApp()
+    calls = []
+    real = app.list_tx
+
+    def spy(begin, end, **kw):
+        calls.append((begin, end))
+        return real(begin, end, **kw)
+
+    app.list_tx = spy
+    plan = plan_of(app, [{"date": "2024-03-05", "amount": 50, "category": "交通"}])
+    apply(app, plan, tmp_path / "p.json", accept={"add"})
+    assert max(end for _, end in calls) <= date(2024, 3, 20)  # 只扫计划范围，不扫到今天

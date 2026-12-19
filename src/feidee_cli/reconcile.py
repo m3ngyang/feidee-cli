@@ -135,6 +135,19 @@ def _bill_amount(v: Any) -> float:
     return -amount if negative else amount
 
 
+def _original_amount(v: str | None) -> float | None:
+    """原币金额：空或 0 表示没有外币金额（境内交易常这样导出）；其他无效值单独报错。"""
+    if v is None:
+        return None
+    try:
+        amount = _bill_amount(v)
+    except InvalidArgument as e:
+        if "不能为 0" in e.message:
+            return None
+        raise InvalidArgument(f"原币金额无效: {v}") from None
+    return abs(amount)
+
+
 def _bill_date(v: Any, label: str) -> tuple[date, str | None]:
     s = _clean(v)
     if s is None:
@@ -191,7 +204,7 @@ def normalize_rows(raw_rows: list[dict[str, Any]], default_account: str | None) 
                 "time": t,
                 "amount": amount,
                 "currency": (_clean(f.get("currency")) or "").upper() or None,
-                "original_amount": abs(_bill_amount(orig)) if orig else None,
+                "original_amount": _original_amount(orig),
                 "original_currency": (_clean(f.get("original_currency")) or "").upper() or None,
                 "description": _clean(f.get("description")),
                 "account": account,
@@ -667,6 +680,9 @@ def load_plan(path: str | Path) -> dict[str, Any]:
         date.fromisoformat(rng["from"]), date.fromisoformat(rng["to"])
     except (TypeError, KeyError, ValueError):
         raise InvalidArgument(f"计划文件 {p} 的日期范围无效", hint=regen) from None
+    for field in ("known_tx_ids", "scanned_accounts"):
+        if not isinstance(plan.get(field), list) or not all(isinstance(i, (str, int)) for i in plan[field]):
+            raise InvalidArgument(f"计划文件 {p} 的 {field} 无效", hint=regen)
     seen_keys: set[str] = set()
     seen_rows: set[int] = set()
     for i, entry in enumerate(plan["rows"], start=1):
@@ -692,6 +708,7 @@ def load_plan(path: str | Path) -> dict[str, Any]:
             and _memo_targets_own_match(entry)
             and isinstance(entry.get("candidates") or [], list)
             and all(isinstance(c, dict) and c.get("id") is not None for c in entry.get("candidates") or [])
+            and all(_valid_time(c.get("time")) for c in [*(entry.get("candidates") or []), entry.get("match") or {}])
         )
         if not ok:
             raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)
@@ -711,6 +728,16 @@ def _valid_suggestion(sug: Any) -> bool:
     if sug.get("action") == "add":
         return isinstance(sug.get("transaction"), dict)
     return sug.get("action") == "append_memo" and sug.get("tx_id") is not None
+
+
+def _valid_time(t: Any) -> bool:
+    if t in (None, ""):
+        return True
+    try:
+        date.fromisoformat(str(t)[:10])
+        return True
+    except ValueError:
+        return False
 
 
 def _memo_targets_own_match(entry: dict[str, Any]) -> bool:
@@ -909,7 +936,7 @@ def apply_plan(
                 )
                 continue
             cross = _incoming_cross_currency(app, spec, entry["account"])
-            if cross and "amount" not in action.get("overrides", ()) and "to_amount" not in spec:
+            if cross and "amount" not in action.get("overrides", ()):
                 errors.append(
                     {
                         "row": entry["bill"]["row"],
@@ -958,8 +985,8 @@ def apply_plan(
     add_targets = {e["key"]: _targets(built[e["key"]][2]) for e, a in actions if a["action"] == "add"}
     if add_targets:
         rng = plan["range"]
-        # 覆盖计划范围、今天，以及每笔补记实际的日期（decision 可能改了 time）
-        days = [date.fromisoformat(rng["from"]), date.fromisoformat(rng["to"]), models.now_cn().date()]
+        # 覆盖计划范围和每笔补记实际的日期（decision 可能改了 time）；不延伸到今天，以免对旧账单扫描大量流水
+        days = [date.fromisoformat(rng["from"]), date.fromisoformat(rng["to"])]
         for key in add_targets:
             try:
                 days.append(date.fromisoformat(str(built[key][2].get("time") or "")[:10]))
