@@ -80,7 +80,7 @@ def _sha(text: str) -> str:
 def target_dirs(
     agent: str = "all", project: bool = False, directory: str | Path | None = None
 ) -> list[tuple[str, Path, Path]]:
-    """返回 [(agent, 基准目录, skill 目录)]；directory 为某个 skills 目录时，skill 装在其下的 feidee/。"""
+    """返回 [(agent, 基准目录, skill 目录)]；directory 为某个 skills 目录时，skill 装在其下的 feidee-cli/。"""
     if directory:
         custom = Path(directory).expanduser().absolute()
         return [("custom", custom.parent, custom / NAME)]  # 基准取上一级：自定义目录本身是链接时同样受保护
@@ -243,7 +243,8 @@ def install(
                     results.append(_skip("install", entry, state, st.get("via_symlink")))
                     continue
                 if state == "up_to_date":
-                    if str(path) in records:  # 已在管理中：刷新记录的版本号；不接管别人装的同内容副本
+                    # 已在管理中：刷新记录的版本号。别人装的同内容副本默认不接管，--force 时接管（之后随 CLI 升级自动更新）
+                    if str(path) in records or force:
                         _remember(records, path, text)
                     results.append({**entry, "status": "unchanged"})
                     continue

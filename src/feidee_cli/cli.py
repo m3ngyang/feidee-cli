@@ -720,7 +720,7 @@ def _skill_target_options(f):
         "--dir",
         "directory",
         type=click.Path(file_okay=False, path_type=Path),
-        help="装到指定的 skills 目录（skill 放在其下的 feidee/），忽略 --agent / --project",
+        help="装到指定的 skills 目录（skill 放在其下的 feidee-cli/），忽略 --agent / --project",
     )(f)
     f = click.option("--project", is_flag=True, help="装到当前目录（项目级）的 .claude/skills 和 .agents/skills")(f)
     f = click.option(

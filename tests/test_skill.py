@@ -465,6 +465,23 @@ def test_uninstall_keeps_identical_copy_not_installed_by_feidee(capsys, fake_hom
     assert statuses(data) == {"agents": "removed"} and not other.exists()
 
 
+def test_force_takes_over_identical_copy_so_it_auto_updates(capsys, monkeypatch, fake_home):
+    other = fake_home / ".agents/skills/feidee-cli/SKILL.md"
+    other.parent.mkdir(parents=True)
+    other.write_text(skill_text(), encoding="utf-8")
+    code, data = run_json(capsys, "skill", "install", "--agent", "agents")  # 不加 --force：不接管
+    assert statuses(data) == {"agents": "unchanged"}
+    with pytest.MonkeyPatch.context() as mp:  # 只撤销这里的「升级」，不动 fake_home 设的 HOME
+        new_text = upgrade(mp, version="9.9.8")
+        assert any_command(capsys) == [] and other.read_text(encoding="utf-8") != new_text
+
+    code, data = run_json(capsys, "skill", "install", "--agent", "agents", "--force")  # 接管
+    assert statuses(data) == {"agents": "unchanged"}
+    new_text = upgrade(monkeypatch)
+    assert [e["event"] for e in any_command(capsys)] == ["skill_updated"]
+    assert other.read_text(encoding="utf-8") == new_text
+
+
 def test_skill_file_that_is_a_directory_fails_before_any_write(capsys, fake_home):
     (fake_home / ".agents/skills/feidee-cli/SKILL.md").mkdir(parents=True)
     code, out, err = run(capsys, "skill", "install")
