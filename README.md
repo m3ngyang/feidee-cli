@@ -1,0 +1,234 @@
+# feidee-cli
+
+随手记（[sui.com](https://www.sui.com)，飞德 Feidee）的非官方命令行工具，**为 AI Agent 设计**：
+
+- 默认输出 JSON，错误也是结构化 JSON + 稳定的退出码；
+- 用名称而不是 ID 操作（`-c 晚餐 -a 招商银行`），解析不到或有歧义时返回候选，不会瞎猜；
+- 所有写操作（含删除）支持 `--dry-run` 预演，真正删除必须 `--yes`；
+- 随手记 App 扫码登录，CLI 不需要也不保存你的密码；
+- 同时支持**经典账本**和**神象云账本**，命令完全一样，按所选账本自动走对应接口。
+
+> ⚠️ 随手记没有开放 API。本工具调用的是网页端内部接口（经典账本：www.sui.com；神象云账本：yun.feidee.net），
+> 随手记改版后可能失效。请只用于自己的账号。
+
+## 两类账本
+
+| | 经典账本 | 神象云账本 |
+|---|---|---|
+| 是什么 | 老的同步账本，老网页版 www.sui.com 能看到 | 随手记较新的云端账本（模板「神象云账本」），老网页版**看不到** |
+| 接口 | www.sui.com 的 `.do` / `.rmi` | yun.feidee.net 的 `cab-*-ws`（签名请求，Bearer token） |
+| ID | 数字 | **字符串**（18 位，超出 JSON 数字精度） |
+| 币种 | 单币种 | 多币种：每笔流水带 `currency`，外币流水带 `book_amount`（按账本本位币折算） |
+| 导出 | `.xls`，同步返回 | `.xlsx`，服务端异步生成，会在网页端「数据导出」记录中留下一条 |
+
+`feidee books list` 会同时列出两类账本（`kind` 为 `classic` / `cloud`）。两类账本共用同一次扫码登录：
+神象云的 token 用 login.sui.com 的登录会话自动换取并刷新。
+
+某一类账本暂时获取失败（如云端登录失效）时，`books list` 仍会返回另一类并给出警告；但此时**按名称**选择账本
+会被拒绝（避免选中另一类里的同名账本），需要修复后重试或用账本 ID 指定。
+
+## 安装
+
+需要 Python ≥ 3.10。
+
+```bash
+git clone <this repo> feidee-cli && cd feidee-cli
+python3 -m venv .venv && .venv/bin/pip install -e '.[png]'
+ln -s "$PWD/.venv/bin/feidee" ~/.local/bin/feidee   # 或其他在 PATH 里的目录
+```
+
+也可以用 `pipx install '.[png]'`。`[png]` 用于生成二维码 PNG（Pillow）；不装时二维码保存为 SVG。
+
+## 登录
+
+```bash
+feidee auth login --open     # 弹出二维码，用随手记 App 扫码并确认
+feidee auth status           # 检查登录状态
+```
+
+- 二维码 60 秒过期，CLI 会自动换新码（`--open` 时会重新弹出）。
+- 进度以 JSON 行写到 stderr（`{"event":"qr","file":...}` → `scanned` → `confirmed`），方便 Agent 转告用户。
+- 会话保存在 `~/.config/feidee-cli/session.json`（权限 600），可用 `FEIDEE_HOME` 改位置。网页会话过期后会自动
+  通过 SSO 续期；续不上时命令返回 `AUTH_REQUIRED`，重新扫码即可。
+- 备选：`feidee auth login --method password`（读取 `FEIDEE_USERNAME` / `FEIDEE_PASSWORD` 或交互输入），
+  或 `feidee auth import-cookies`（粘贴浏览器里 www.sui.com 的 Cookie 头）。
+
+## 用法
+
+```bash
+feidee books list -o table              # 账本列表（经典 + 神象云）
+feidee books use 我的云账本                # 设为默认账本；单次可用 -b 账本名 覆盖
+feidee categories --type payout --tree  # 支出科目（记账用二级科目）
+feidee accounts                         # 账户
+
+# 记账：TYPE 为 payout / income / transfer（也接受 支出 / 收入 / 转账），金额为正数
+feidee tx add payout 32.5 -c 晚餐 -a 招商银行 -m 牛肉面 -t "2026-12-19 12:30"
+feidee tx add income 8000 -c 工资收入 -a 招商银行 -t 2026-12-10
+feidee tx add transfer 500 -a 招商银行 --to-account 微信钱包
+feidee tx add payout 18 -c 日常饮食/晚餐 -a 现金 --dry-run   # 同名科目用 一级/二级
+feidee tx add transfer 100 -a DBS --to-account 招行 --to-amount 530   # 神象云跨币种转账；不给 --to-amount 时按实时汇率换算
+
+# 批量记账：JSON 数组或 JSONL；先全部校验，有任何错误则一条都不提交
+feidee tx batch items.jsonl --dry-run
+
+# 查询 / 修改 / 删除
+feidee tx list --month this -o table
+feidee tx list --from 2026-01-01 --to 2026-06-30 --type payout -c 日常饮食 -k 外卖 --limit 20
+feidee tx get 1234567890123456 --date 2026-12-12
+feidee tx update 1234567890123456 --amount 40 -m 加了个蛋 --date 2026-12-12
+feidee tx delete 1234567890123456 --dry-run   # 预览将删除的账本和 ID
+feidee tx delete 1234567890123456 --yes
+
+# 报表
+feidee report monthly --year 2026            # 每月收入 / 支出 / 结余
+feidee report category --month last          # 按科目汇总
+feidee report assets                         # 资产负债（各账户余额）
+feidee report account 招商银行 --month this   # 单账户每日流入 / 流出 / 余额
+
+# 导出 Excel
+feidee export                                # 当前账本全部流水
+feidee export --from 2026-01-01 --to 2026-12-31 --type payout
+
+# 现有命令不够用时，直接调接口
+feidee api /tally/new.rmi -d opt=someYearSum -d beginYear=2026 -d endYear=2026             # 经典
+feidee -b 我的云账本 api --cloud /cab-config-ws/v2/account-book/accounts -d scene=Common      # 神象云（自动签名）
+```
+
+`-o table` 输出给人看的表格；`-b/--book` 和 `-o` 写在子命令前后都可以。
+
+`api` 只会把登录凭据发给随手记自己的接口：经典接口限定 `https://*.sui.com`，`--cloud` 限定 `https://yun.feidee.net`。
+`--param` 不能覆盖 CLI 自己决定的字段（如 `opt`、`page`、`ids`），避免把查询变成写操作。
+
+经典账本的「当前账本」是服务端会话状态，可能被其他进程改掉，所以指定了经典账本时，每条命令在读取元数据、
+查询或写入前都会先切换一次。不要同时在不同的经典账本上并发运行命令（神象云账本没有这个限制）。
+
+### 日期与时间
+
+- 日期：`2026-12-19`、`2026.12.19`、`20261219`、`today`、`yesterday`、`-7`（7 天前）
+- 月份：`2026-12`、`this`、`last`
+- 记账时间 `-t`：`"2026-12-19 08:30"`、`2026-12-19`（取 12:00）、`08:30`（今天），缺省为现在；时区固定为 UTC+8（北京/新加坡时间）
+
+### 输出与错误
+
+成功时 JSON 写到 stdout，退出码 0。失败时写到 stderr：
+
+```json
+{"error": {"code": "AMBIGUOUS", "message": "科目「其他」有 2 个匹配", "hint": "用 ID 或 `父类/子类` 写法指定",
+           "details": {"candidates": [{"id": 202, "name": "其他", "parent_name": "行车交通"}, ...]}}}
+```
+
+| code | 退出码 | 含义 |
+|---|---|---|
+| `INVALID_ARGUMENT` | 2 | 参数错误（含命令行用法错误） |
+| `AUTH_REQUIRED` | 3 | 未登录或会话失效，需要 `feidee auth login` |
+| `NOT_FOUND` / `AMBIGUOUS` | 4 | 名称解析失败，`details.candidates` 给出候选 |
+| `API_ERROR` | 5 | 随手记接口返回异常，`details.body` 为原始响应 |
+| `NETWORK_ERROR` | 6 | 连不上随手记（DNS / 连接 / 超时），可稍后重试；只读请求已自动重试过一次，写请求不自动重试 |
+
+结果超过分页上限（经典约 1 万条、神象云 2 万条）时会报 `API_ERROR`「未完整读取」，而不是返回不完整的数据。
+| `ERROR` | 1 | 其他错误 |
+
+流水对象（经典账本）：
+
+```json
+{"id": 1234567890123456, "type": "payout", "type_name": "支出", "time": "2026-12-12T19:20:00+08:00",
+ "amount": 32.5, "category": {"id": 101, "name": "晚餐"}, "account": {"id": 11, "name": "现金"},
+ "to_account": null, "member": null, "project": null, "store": null, "memo": "牛肉面"}
+```
+
+神象云账本结构相同，另有币种字段，ID 为字符串：
+
+```json
+{"id": "1220000000000000001", "type": "payout", "type_name": "支出", "time": "2026-12-12T12:30:00+08:00",
+ "amount": 20.0, "currency": "USD", "book_amount": 26.8, "category": {"id": "1200000000000000101", "name": "餐饮"}, ...}
+```
+
+`tx list` 的 `totals` 在神象云账本中按账本本位币汇总（外币用 `book_amount`，与随手记自己的统计一致），
+包含多种币种时另附 `by_currency`。
+
+神象云账本目前的限制：修改时不能清空成员 / 项目 / 商家（网页端也不支持）；`report account` 没有逐日余额
+（结果里给出账户当前余额）；`export --type` 不可用。
+
+## 给 Agent 用
+
+[`skills/feidee/SKILL.md`](skills/feidee/SKILL.md) 是写给 Agent 的使用说明（流程、常用命令、错误处理）。
+在 Claude Code 中安装为个人 skill：
+
+```bash
+mkdir -p ~/.claude/skills && ln -s "$PWD/skills/feidee" ~/.claude/skills/feidee
+```
+
+其他 Agent 框架可以把该文件内容放进系统提示，或直接让 Agent 读 `feidee --help`。
+
+## 设计
+
+```
+cli.py        click 命令、参数、输出格式
+app.py        业务层：账本选择与分派、元数据缓存、名称解析、经典账本的流水与报表
+cloud_book.py 神象云账本的元数据、流水增删改查、报表、导出（输出与经典账本同结构）
+cloud.py      神象云 HTTP：token 换取与刷新、请求签名
+client.py     经典账本 HTTP：登录（扫码/密码/SSO 续期）、网页版接口调用、错误识别
+parsing.py   HTML 解析：账本、科目/账户/商家/成员/项目、导出链接
+models.py    把原始数据整理成稳定的 JSON 结构；日期时间处理
+resolver.py  名称 → ID（精确匹配、一级/二级、歧义与候选）
+jsonish.py   解析随手记返回的 JS 字面量（如 {result:'ok'}）
+store.py     ~/.config/feidee-cli 下的会话、配置、缓存
+```
+
+### 经典账本接口
+
+均已用真实账号验证（读路径全部、写路径在测试账本上做过增改删）：
+
+| 功能 | 接口 |
+|---|---|
+| 扫码登录 | `login.sui.com/login.do?opt=vccode` → `api/qrcode_generate.do` → `api/qrcode_query.do` → `qr_login.do` → `auth.do`（SSO 自动提交表单） |
+| 账本列表 / 切换 | `GET /report_index.do`（`li[data-bookid]`，`.current` 为当前）/ `GET /systemSet/book.do?opt=switch&switchId=` |
+| 科目、账户等 | `GET /tally/new.do` 中的 `#panel-category` / `#panel-account` / `#panel-store` / `#panel-member` / `#panel-project` |
+| 流水查询 | `POST /tally/new.rmi opt=list2`（`cids/bids/sids/pids/memids/mids` 过滤，`mids` 为类型 1/2/5） |
+| 记账 / 修改 | `POST /tally/{payout,income,transfer}.rmi`（`id=0` 为新增） |
+| 删除 | `POST /tally/new.rmi opt=batchDel ids=` |
+| 月度汇总 | `POST /tally/new.rmi opt=someYearSum` |
+| 报表 | `POST /report.rmi m=daily / asset / compare` |
+| 导出 | `/data/index.jsp` 中 `m=exportAll` 链接；按条件导出 `/data/standard.do?m=exportAll&…&token=` |
+
+实测得到、和早期第三方实现不同的几点：
+
+- 流水 ID 以 `sId` 为准（网页版加载后用 `sId` 覆盖 `tranId`）；
+- 支出/收入的商家在 `sellerAcountId`，转账的商家在 `transferStoreId`；
+- 服务端关键字参数 `note` 不生效，`-k` 在本地匹配备注和各名称；
+- 对账报表中账户当日流入 / 流出在 `money.in` / `money.out`。
+
+### 神象云账本接口
+
+来自官方网页端 `https://yunres.sui.com/public-vue/cab-web/` 的前端代码，均已用真实账号验证
+（读路径全部；支出的增改删、同币种转账的增删、导出在测试账本上做过；收入与跨币种转账仅离线测试）：
+
+| 功能 | 接口 |
+|---|---|
+| 换 token | `GET login.sui.com/auth`（`Client-Key: 1FE29E…`，带登录 Cookie）→ `object.token` / `object.expires` |
+| 请求签名 | 头 `Client-Key` / `Nonce-Str` / `Timestamp` / `Sign = md5(ClientKey + Nonce + Timestamp + Secret)`；账本用 `Trading-Entity` |
+| 账本列表 | `GET /cab-service-ws/v2/user/account-books` |
+| 科目、账户等 | `GET /cab-config-ws/v2/account-book/{categories?trade_type=Expense\|Income, accounts?scene=Common, members, merchants, projects}` |
+| 流水查询 | `POST /cab-query-ws/v2/statistics/transactions`（`query.start_time/end_time/category_ids/account_ids/merchant_ids/project_ids`） |
+| 记账 | `POST /cab-accounting-ws/v2/account-book/transaction/{expense,income,transfer}` |
+| 修改 / 删除 | `PATCH …/transaction/{id}`（完整字段）/ `DELETE …/transactions {"ids": [...]}` |
+| 汇率 | `GET /cab-config-ws/v2/account-book/currency-code/convert` |
+| 报表 | `POST /cab-query-ws/v2/statistics/{groups, rollup-groups}`（`TIME_MONTH` / `CATEGORY_SECOND` / `TIME_DATE`）、`GET …/accounts/summary` |
+| 导出 | `POST /cab-migration-ws/v2/account-book/export` → 轮询 `…/export/list` → 下载 `download_url` |
+
+缓存：账本列表 6 小时、元数据 12 小时（名称解析失败时会自动刷新一次）。`--refresh` 可强制刷新。
+
+## 开发
+
+```bash
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/pytest -q          # 离线测试，用 responses 模拟 sui.com
+feidee -v tx list            # -v 打印 HTTP 调试日志
+```
+
+参考：[go-http/feidee](https://github.com/go-http/feidee)（Go 版经典账本 API 的早期实现）、
+[HADB/feidee-auto-bot](https://github.com/HADB/feidee-auto-bot)（神象云记账接口的用法）。
+
+## License
+
+MIT

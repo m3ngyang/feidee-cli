@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "feidee-cli"
+version = "0.1.0"
+description = "随手记 (sui.com / Feidee) 非官方命令行工具，面向 AI Agent 设计：JSON 输出、名称解析、可预演写操作"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+  "requests>=2.31",
+  "beautifulsoup4>=4.12",
+  "click>=8.1",
+  "qrcode>=7.4",
+]
+
+[project.optional-dependencies]
+png = ["pillow>=10"]
+dev = ["pytest>=8", "responses>=0.25", "pillow>=10"]
+
+[project.scripts]
+feidee = "feidee_cli.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
