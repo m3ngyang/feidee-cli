@@ -342,6 +342,19 @@ def test_dangling_symlinked_skills_dir_fails_before_any_write(capsys, fake_home,
     assert code == 2 and not (fake_home / ".agents").exists()
 
 
+def test_modified_copy_under_symlinked_parent_warns_before_force(capsys, fake_home, tmp_path):
+    repo_skills = _link_skills_dir_to_repo(fake_home, tmp_path, existing=None)
+    run_json(capsys, "skill", "install", "--agent", "claude")
+    f = repo_skills / "feidee-cli" / "SKILL.md"
+    f.write_text(f.read_text(encoding="utf-8") + "\n我自己的补充\n", encoding="utf-8")
+    code, data = run_json(capsys, "skill", "uninstall", "--agent", "claude")
+    skipped = data["results"][0]
+    assert skipped["status"] == "skipped_modified" and "via_symlink" in skipped
+    assert "不只是链接" in skipped["hint"] and f.exists()
+    code, data = run_json(capsys, "skill", "install", "--agent", "claude")
+    assert "覆盖链接目标" in data["results"][0]["hint"] and "我自己的补充" in f.read_text(encoding="utf-8")
+
+
 def test_custom_dir_that_is_a_symlink_is_protected(capsys, fake_home, tmp_path):
     repo_skills = tmp_path / "repo" / "skills"
     (repo_skills / "feidee-cli").mkdir(parents=True)

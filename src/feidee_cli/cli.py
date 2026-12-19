@@ -88,13 +88,15 @@ def _refresh_skill() -> None:
             output.event(
                 "warning",
                 message="这些位置的 feidee-cli skill 被本地修改过，未自动更新到新版本；"
-                "`feidee-cli skill status` 查看，`feidee-cli skill install --force` 覆盖",
+                "`feidee-cli skill status` 查看，`feidee-cli skill install --force` 覆盖"
+                "（装在项目或自定义目录的，加上安装时的 --project / --dir）",
                 paths=result["modified"],
             )
         if result.get("failed"):
             output.event(
                 "warning",
-                message="这些位置的 feidee-cli skill 自动更新失败（读写出错）；检查权限后运行 `feidee-cli skill install` 重试",
+                message="这些位置的 feidee-cli skill 自动更新失败（读写出错）；检查权限后运行 `feidee-cli skill install` 重试"
+                "（装在项目或自定义目录的，加上安装时的 --project / --dir）",
                 paths=result["failed"],
             )
     except Exception as e:  # 自动更新或输出失败都不能影响正常命令

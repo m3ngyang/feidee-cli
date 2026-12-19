@@ -165,11 +165,21 @@ def _remember(records: dict[str, Any], path: Path, text: str) -> None:
     records[str(path)] = {"version": current_version(), "sha256": _sha(text), "installed_at": int(time.time())}
 
 
+# 上级目录是符号链接时，--force 改动的是链接目标里的真实内容：任何跳过提示都要说清楚
+VIA_SYMLINK_NOTE = {
+    "install": "。注意：上级目录是符号链接，--force 会直接覆盖链接目标里的 SKILL.md",
+    "uninstall": "。注意：上级目录是符号链接，--force 会删除链接目标里的这个目录（不只是链接）",
+}
+
+
 def _skip(action: str, entry: dict[str, Any], state: str, via: str | None) -> dict[str, Any]:
     if via and state == "unmanaged":
-        # 经由上级目录的链接：状态同样是 skipped_symlink，但 --force 改动的是链接目标里的真实内容，提示要说清楚
         return {**entry, "status": "skipped_symlink", "via_symlink": via, "hint": HINTS[(action, "via_symlink")]}
-    return {**entry, "status": f"skipped_{state}", "hint": HINTS[(action, state)]}
+    result = {**entry, "status": f"skipped_{state}", "hint": HINTS[(action, state)]}
+    if via:
+        result["via_symlink"] = via
+        result["hint"] += VIA_SYMLINK_NOTE[action]
+    return result
 
 
 def status(
