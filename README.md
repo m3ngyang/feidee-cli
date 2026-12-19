@@ -237,6 +237,7 @@ make install                 # pip install -e '.[dev]'（含 pytest、responses�
 make test                    # 离线测试，用 responses 模拟 sui.com / yun.feidee.net
 make lint                    # black --check（行宽 120，见 pyproject.toml）
 make format                  # black 格式化
+make build                   # 打包 sdist + wheel 到 dist/ 并 twine check
 pre-commit install           # 可选：提交前自动跑 black
 feidee -v tx list            # -v 打印 HTTP 调试日志（已脱敏）
 ```
@@ -248,6 +249,25 @@ CI（`.github/workflows/ci.yml`）在 push 到 main 和每个 PR 上运行：
 | `lint` | `black --check .`（black 24.8.0） |
 | `unit-test` | Python 3.10 / 3.11 / 3.12 / 3.13 上运行 `pytest`，并冒烟测试 `feidee --help` |
 | `pr-agent` | 用 [PR-Agent](https://github.com/qodo-ai/pr-agent) 自动 describe / review / improve PR。需要在仓库 Settings → Secrets and variables → Actions 配置 secret `PR_AGENT_KEY` 和 variables `PR_AGENT_API`、`PR_AGENT_MODEL`、`PR_AGENT_MAX_TOKENS`；未配置时自动跳过 |
+
+### 发布到 PyPI
+
+`.github/workflows/release.yml` 用 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/)（OIDC）发布，仓库里不保存任何 token。
+
+首次发布前的一次性设置：
+
+1. 在 [PyPI](https://pypi.org/manage/account/publishing/) 添加 pending publisher：
+   项目 `feidee-cli`、Owner `m3ngyang`、Repository `feidee-cli`、Workflow `release.yml`、Environment `pypi`。
+2. （可选，用于预演）在 [TestPyPI](https://test.pypi.org/manage/account/publishing/) 添加同样的 publisher，Environment 填 `testpypi`。
+3. （可选）在 GitHub 仓库 Settings → Environments 新建 `pypi` 并设置 Required reviewers，每次发布前需要人工批准。
+
+发布新版本：
+
+1. 修改 `src/feidee_cli/__init__.py` 的 `__version__`（版本号只在这里写一次），合并到 main；
+2. 在 GitHub 上创建 Release，tag 为 `v<版本号>`（如 `v0.1.0`）并发布；
+3. 工作流跑测试 → 校验 tag 与版本号一致 → 打包 → `twine check` → 上传 PyPI。
+
+想先预演：Actions → Release → Run workflow，会把同样的包上传到 TestPyPI。
 
 参考：[go-http/feidee](https://github.com/go-http/feidee)（Go 版经典账本 API 的早期实现）、
 [HADB/feidee-auto-bot](https://github.com/HADB/feidee-auto-bot)（神象云记账接口的用法）。
