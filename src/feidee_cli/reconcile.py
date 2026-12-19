@@ -22,6 +22,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import os
 import re
 import tempfile
@@ -127,6 +128,8 @@ def _bill_amount(v: Any) -> float:
         amount = round(float(t), 2)
     except ValueError:
         raise InvalidArgument(f"金额无效: {s}") from None
+    if not math.isfinite(amount):
+        raise InvalidArgument(f"金额无效: {s}")
     if amount == 0:
         raise InvalidArgument("金额不能为 0")
     return -amount if negative else amount
@@ -686,6 +689,9 @@ def load_plan(path: str | Path) -> dict[str, Any]:
             and entry.get("status") in ("matched", "to_add", "mismatch", "ambiguous")
             and (entry["status"] != "matched" or isinstance(entry.get("match"), dict) and "id" in entry["match"])
             and _valid_suggestion(entry.get("suggested"))
+            and _memo_targets_own_match(entry)
+            and isinstance(entry.get("candidates") or [], list)
+            and all(isinstance(c, dict) and c.get("id") is not None for c in entry.get("candidates") or [])
         )
         if not ok:
             raise InvalidArgument(f"计划文件 {p} 的第 {i} 条记录格式不正确", hint=regen)
@@ -705,6 +711,14 @@ def _valid_suggestion(sug: Any) -> bool:
     if sug.get("action") == "add":
         return isinstance(sug.get("transaction"), dict)
     return sug.get("action") == "append_memo" and sug.get("tx_id") is not None
+
+
+def _memo_targets_own_match(entry: dict[str, Any]) -> bool:
+    """补备注的建议只能指向这一行自己匹配到的流水。"""
+    sug = entry.get("suggested")
+    if not isinstance(sug, dict) or sug.get("action") != "append_memo":
+        return True
+    return entry.get("status") == "matched" and str(sug.get("tx_id")) == str((entry.get("match") or {}).get("id"))
 
 
 def save_plan(path: str | Path, plan: dict[str, Any]) -> None:
@@ -858,7 +872,7 @@ def apply_plan(
             owner.setdefault(tx_id, entry["bill"]["row"])
     for entry, action in actions:
         tx_id = action.get("tx_id")
-        if tx_id and action["action"] in ("match", "update"):
+        if tx_id and action["action"] in ("match", "update", "append_memo"):
             prev = owner.get(str(tx_id))
             if prev is not None and prev != entry["bill"]["row"]:
                 errors.append(

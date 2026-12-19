@@ -566,7 +566,7 @@ def test_amounts_tolerate_currency_codes_and_symbols(text, amount):
     assert rec._bill_amount(text) == amount
 
 
-@pytest.mark.parametrize("text", ["12.00 CR", "12.00 DR", "abc", "--"])
+@pytest.mark.parametrize("text", ["12.00 CR", "12.00 DR", "abc", "--", "Infinity", "-Infinity", "1e400"])
 def test_unknown_amount_markers_are_rejected(text):
     with pytest.raises(InvalidArgument):
         rec._bill_amount(text)
@@ -701,6 +701,9 @@ def test_a_decision_must_have_exactly_one_operation(tmp_path):
         lambda p: p["rows"].append(dict(p["rows"][1])),  # 手工复制出的重复行
         lambda p: p["rows"][1]["suggested"].update({"action": "delete"}),
         lambda p: p["rows"][1].update({"suggested": "add"}),
+        lambda p: p["rows"][0]["suggested"].update({"tx_id": "b"}),  # 补备注指向别的流水
+        lambda p: p["rows"][3].update({"candidates": [{"time": "x"}]}),
+        lambda p: p["rows"][3].update({"candidates": "b,c"}),
     ],
 )
 def test_malformed_plans_are_rejected(tmp_path, breakage):
