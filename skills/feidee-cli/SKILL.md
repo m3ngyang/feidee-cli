@@ -61,12 +61,18 @@ feidee-cli report account 招商银行 --month this  # 单账户每日对账
    有的话再带 `post_date`、`id`（账单交易标识）、`description`、`currency`、`original_amount`/`original_currency`；
    能判断科目时填 `category`（二级科目），退款填 `type: income`，还款填 `type: transfer` 和 `counter_account`。
 2. `feidee-cli reconcile plan bill.json -a 信用卡账户 --save plan.json`，把 `summary` 和需要确认的行告诉用户：
-   `to_add`（建议补记）、`mismatch`（金额/日期/币种对不上）、`ambiguous`（多个候选）、`ledger_only`（账本有账单没有）。
+   `to_add`（建议补记）、`mismatch`（金额/日期/币种对不上，或科目/对方账户/备注冲突）、`ambiguous`（多个候选）、
+   `ledger_only`（账本有账单没有）。
 3. 用户同意后：`feidee-cli reconcile apply plan.json --accept add --dry-run` 预览，再去掉 `--dry-run` 执行。
    `mismatch` / `ambiguous` 的行要问用户，再在计划文件里写该行的 `decision`
    （`"skip"`、`{"add": {...}}`、`{"match": "流水ID"}`、`{"update": "流水ID", "fields": ["amount"]}`）。
    跨币种转入（如美元账户还人民币信用卡）时还要问用户转出了多少，写进 `{"add": {"amount": 转出金额}}`。
-4. `apply` 可以安全重跑：已成功的行会跳过，中途失败从失败的那一行继续。不要为了重试而重新 `tx add`。
+   候选的 `diffs` 里没有 `amount` / `date`、只有 `memo` / `category` / `counter_account` 时，金额和日期是相符的：
+   先判断像不像同一笔（备注「拿铁」与账单「星巴克」多半是同一笔，「蓝鲸出租车」与「纸飞机书店」不是），
+   把判断一并列给用户确认；是同一笔写 `{"match": "流水ID"}`，不是就写 `{"add": {...}}` 补记。
+4. `apply` 结果里状态为 `needs_review` 的行没有写入：补备注前复核发现流水已和账单对不上（金额、日期、科目、备注等被改过，或流水被删除，见 `diffs`），
+   要告诉用户，确认是同一笔后写 `{"match": "流水ID", "append_memo": true}`。
+5. `apply` 可以安全重跑：已成功的行会跳过，中途失败从失败的那一行继续。不要为了重试而重新 `tx add`。
 
 ## 神象云账本的差异
 

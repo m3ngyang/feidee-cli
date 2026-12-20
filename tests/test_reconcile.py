@@ -146,7 +146,7 @@ def apply(app, plan, path, accept=(), dry_run=False):
 
 # 验收示例：一条已记、两条同日同额的独立新消费、一条有多个候选
 ACCEPTANCE_BILL = [
-    {"id": "T1", "date": "2026-12-03", "amount": "35.00", "description": "星巴克"},
+    {"id": "T1", "date": "2026-12-03", "amount": "35.00", "description": "星巴克咖啡"},
     {"id": "T2", "date": "2026-12-05", "amount": "50.00", "description": "地铁充值", "category": "交通"},
     {"id": "T3", "date": "2026-12-05", "amount": "50.00", "description": "地铁充值", "category": "交通"},
     {"id": "T4", "date": "2026-12-08", "post_date": "2026-12-09", "amount": "88.00", "description": "超市"},
@@ -273,10 +273,10 @@ def test_mismatches_are_reported_and_need_a_decision(tmp_path):
 def test_memo_is_appended_once_and_original_memo_is_kept(tmp_path):
     app = FakeApp([tx("a", "2026-12-03", 35.0, memo="咖啡")])
     plan = plan_of(app, ACCEPTANCE_BILL[:1])
-    assert plan["rows"][0]["suggested"]["memo"] == "咖啡 | 星巴克"
+    assert plan["rows"][0]["suggested"]["memo"] == "咖啡 | 星巴克咖啡"
     path = tmp_path / "plan.json"
     out = apply(app, plan, path, accept={"memo"})
-    assert out["counts"] == {"memo_appended": 1} and app.txs[0]["memo"] == "咖啡 | 星巴克"
+    assert out["counts"] == {"memo_appended": 1} and app.txs[0]["memo"] == "咖啡 | 星巴克咖啡"
     again = rec.apply_plan(app, rec.load_plan(path), path, accept={"memo"})
     assert again["applied"] == 0 and len(app.updated) == 1
     assert plan_of(app, ACCEPTANCE_BILL[:1])["rows"][0]["suggested"] is None  # 备注里已有描述
@@ -887,3 +887,374 @@ def test_thousands_separators_are_accepted(text, amount):
 def test_comma_decimals_are_rejected(text):
     with pytest.raises(InvalidArgument):
         rec._bill_amount(text)
+
+
+# ---- 金额、日期相符，但科目或备注明显是另一笔消费（#8） ----
+TRAFFIC = {"id": "c-traffic", "name": "交通", "type": "payout", "parent_id": None, "is_leaf": False}
+TAXI = {"id": "c-taxi", "name": "打车", "type": "payout", "parent_id": "c-traffic", "is_leaf": True}
+BOOKS = {"id": "c-books", "name": "图书", "type": "payout", "parent_id": None, "is_leaf": True}
+BOOK_ROW = {"date": "2026-01-06", "amount": "42.60", "currency": "CNY", "description": "纸飞机书店", "category": "图书"}
+TAXI_ROW = {"date": "2026-01-08", "amount": "42.60", "currency": "CNY", "description": "蓝鲸出租车", "category": "打车"}
+
+
+def categorized(tx_id, day, amount, category, memo):
+    t = tx(tx_id, day, amount, memo=memo)
+    t["category"] = {"id": category["id"], "name": category["name"]}
+    return t
+
+
+def conflict_app(*txs):
+    app = FakeApp(txs)
+    app.categories = [TRAFFIC, TAXI, BOOKS]
+    return app
+
+
+def test_a_different_merchant_is_neither_matched_nor_annotated(tmp_path):
+    app = conflict_app(categorized("taxi", "2026-01-08", 42.6, TAXI, "蓝鲸出租车"))
+    plan = plan_of(app, [BOOK_ROW])
+    row = plan["rows"][0]
+    assert row["status"] == "mismatch" and row["suggested"] is None and "match" not in row
+    assert "科目和备注" in row["basis"]
+    assert [c["id"] for c in row["candidates"]] == ["taxi"]
+    assert row["candidates"][0]["diffs"] == {
+        "category": {"bill": "图书", "ledger": "打车"},
+        "memo": {"bill": "纸飞机书店", "ledger": "蓝鲸出租车"},
+    }
+    assert plan["ledger_only"] == []  # 已作为候选列出
+
+    path = tmp_path / "plan.json"
+    out = apply(app, plan, path, accept={"add", "memo"})
+    assert out["applied"] == 0 and [u["row"] for u in out["undecided"]] == [1]
+    assert not app.updated and not app.submitted
+
+    # 用户确认是另一笔：按账单补记
+    saved = rec.load_plan(path)
+    saved["rows"][0]["decision"] = {"add": {}}
+    rec.save_plan(path, saved)
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept=set())
+    assert out["counts"] == {"added": 1} and app.submitted[0]["category"]["id"] == "c-books"
+    assert app.txs[0]["memo"] == "蓝鲸出租车"
+
+
+def test_a_conflicting_candidate_can_still_be_confirmed_as_the_same_one(tmp_path):
+    app = conflict_app(categorized("t", "2026-01-08", 42.6, TAXI, "拿铁"))
+    plan = plan_of(app, [{**BOOK_ROW, "description": "星巴克", "category": "打车"}])
+    assert statuses(plan) == ["mismatch"]  # 「拿铁」和「星巴克」字面上对不上，交给用户判断
+    assert set(plan["rows"][0]["candidates"][0]["diffs"]) == {"memo"} and "但备注与账单不同" in plan["rows"][0]["basis"]
+    plan["rows"][0]["decision"] = {"match": "t", "append_memo": True}
+    out = apply(app, plan, tmp_path / "plan.json")
+    assert out["counts"] == {"matched": 1} and app.txs[0]["memo"] == "拿铁 | 星巴克"
+
+
+def test_category_conflict_alone_blocks_the_match():
+    app = conflict_app(categorized("taxi", "2026-01-08", 42.6, TAXI, ""))
+    plan = plan_of(app, [BOOK_ROW])
+    assert statuses(plan) == ["mismatch"] and "但科目与账单不同" in plan["rows"][0]["basis"]
+    assert plan["rows"][0]["candidates"][0]["diffs"] == {"category": {"bill": "图书", "ledger": "打车"}}
+
+
+@pytest.mark.parametrize("category", ["打车", "交通", "c-taxi", "没有这个科目", None])
+def test_compatible_or_unknown_bill_categories_keep_the_match(category):
+    # 同一科目、它的一级科目，或账本里找不到的科目（无法判断）都不算冲突
+    app = conflict_app(categorized("taxi", "2026-01-08", 42.6, TAXI, ""))
+    row = {**TAXI_ROW, "category": category} if category else {k: v for k, v in TAXI_ROW.items() if k != "category"}
+    plan = plan_of(app, [row])
+    assert statuses(plan) == ["matched"] and plan["rows"][0]["match"]["id"] == "taxi"
+
+
+def test_the_row_that_agrees_with_the_entry_gets_it_and_the_other_row_is_added():
+    app = conflict_app(categorized("taxi", "2026-01-08", 42.6, TAXI, "蓝鲸出租车"))
+    plan = plan_of(app, [BOOK_ROW, TAXI_ROW])  # 书店那行在前，也不会抢走出租车那笔
+    assert statuses(plan) == ["to_add", "matched"]
+    assert plan["rows"][1]["match"]["id"] == "taxi"
+    assert "第 2 行" in plan["rows"][0]["basis"]
+    assert plan["rows"][0]["suggested"]["transaction"]["memo"] == "纸飞机书店"
+
+
+def test_text_picks_the_right_entry_among_same_amount_candidates():
+    app = conflict_app(
+        categorized("taxi", "2026-01-06", 42.6, TAXI, "蓝鲸出租车"),
+        categorized("book", "2026-01-07", 42.6, BOOKS, "纸飞机书店 小说"),
+    )
+    plan = plan_of(app, [BOOK_ROW])
+    assert statuses(plan) == ["matched"] and plan["rows"][0]["match"]["id"] == "book"
+
+
+def test_near_candidates_show_memo_and_category_differences_too():
+    app = conflict_app(categorized("taxi", "2026-01-08", 41.0, TAXI, "蓝鲸出租车"))
+    plan = plan_of(app, [BOOK_ROW])
+    diffs = plan["rows"][0]["candidates"][0]["diffs"]
+    assert statuses(plan) == ["mismatch"] and set(diffs) == {"amount", "category", "memo"}
+
+
+@pytest.mark.parametrize(
+    "memo, description",
+    [
+        ("", "纸飞机书店"),
+        ("消费", "纸飞机书店"),  # 只有通用描述
+        ("2026", "纸飞机书店"),
+        ("滴滴出行", "支付宝-滴滴出行"),  # 去掉支付渠道后相同
+        ("滴滴打车", "滴滴出行"),
+        ("Uber", "UBER *TRIP"),
+        ("STARBUCKS", "Starbucks Coffee"),
+        ("McDonald's", "MCDONALDS 123"),
+        ("蓝鲸出租车 | 纸飞机书店", "纸飞机书店"),  # 上次对账追加过
+        ("ＫＦＣ", "kfc"),  # 全角
+        ("书店", "纸飞机书店"),  # 只有行业词：无法判断，不算冲突
+        ("咖啡", "星巴克咖啡"),
+        ("咖啡", "星巴克"),  # 备注只写了买的是什么，说明不了是哪一家
+        ("午饭", "支付宝-上海拉扎斯信息科技有限公司"),
+        ("打车", "滴滴出行"),
+        ("拉扎斯", "支付宝-上海拉扎斯信息科技有限公司"),  # 去掉地名和公司名常见词后相同
+        ("中石化", "中国石化"),
+        ("纸飞机书屋", "支付宝-纸飞机书屋(朝阳店)"),
+        ("金拱门麦当劳", "麦当劳"),
+        ("纸飞机亲子书屋", "纸飞机书屋"),
+    ],
+)
+def test_memos_that_may_describe_the_same_purchase(memo, description):
+    assert rec._memo_conflict({"description": description}, {"memo": memo}) is None
+
+
+@pytest.mark.parametrize(
+    "memo, description",
+    [
+        ("蓝鲸出租车", "纸飞机书店"),
+        ("拿铁", "星巴克"),
+        ("KFC", "肯德基"),
+        ("Amazon", "财付通-纸飞机书店"),
+        ("蓝鲸书店", "纸飞机书店"),  # 只有行业词「书店」相同
+        ("Blue Whale Taxi", "Paper Plane Books"),
+        ("北京另一家科技", "财付通-深圳某某科技有限公司"),  # 只有公司名里的常见词「科技」相同
+        ("上海蓝鲸网络", "支付宝-上海纸飞机网络科技有限公司"),  # 地名、常见词都不算
+        ("Uber 飞", "纸飞机书店"),  # 单个汉字不算相同
+        ("蓝鲸书屋", "纸飞机书屋"),  # 只有结尾两字（店名后缀）相同，不依赖词表
+        ("蓝鲸茶社", "纸飞机茶社"),
+        ("蓝鲸亲子书屋", "纸飞机亲子书屋"),  # 相同的结尾不止两个字
+    ],
+)
+def test_memos_that_name_something_else(memo, description):
+    assert rec._memo_conflict({"description": description}, {"memo": memo}) == {"bill": description, "ledger": memo}
+
+
+def test_bill_memo_column_also_counts_as_agreement():
+    row = {"description": "支付宝-上海某某信息科技有限公司", "memo": "蓝鲸出租车"}
+    assert rec._memo_conflict(row, {"memo": "蓝鲸出租车"}) is None
+
+
+def test_transfers_are_matched_by_accounts_not_by_text():
+    # 还款：账单摘要和备注各写各的，不比较文字；对方账户相同即可
+    repay = tx("r", "2026-12-21", 500.0, type_="transfer", account=DEBIT, to_account=CARD, memo="还信用卡")
+    app = FakeApp([repay])
+    bill = [
+        {
+            "date": "2026-12-21",
+            "amount": -500,
+            "type": "transfer",
+            "counter_account": "工资卡",
+            "description": "网银还款",
+        }
+    ]
+    plan = plan_of(app, bill)
+    assert statuses(plan) == ["matched"] and plan["rows"][0]["match"]["id"] == "r"
+
+
+def test_a_transfer_from_another_account_is_not_matched():
+    repay = tx("r", "2026-12-21", 500.0, type_="transfer", account=USD_CARD, to_account=CARD, currency="CNY")
+    app = FakeApp([repay])
+    plan = plan_of(app, [{"date": "2026-12-21", "amount": -500, "type": "transfer", "counter_account": "工资卡"}])
+    row = plan["rows"][0]
+    assert row["status"] == "mismatch" and "但对方账户与账单不同" in row["basis"]
+    assert row["candidates"][0]["diffs"] == {"counter_account": {"bill": "工资卡", "ledger": "美元卡"}}
+
+
+def test_an_entry_without_supporting_text_is_not_matched_over_a_memo_conflict(tmp_path):
+    # 「小说」与「纸飞机书店」字面上对不上，但也可能就是那笔购书；空备注的那笔不能因此成为唯一候选
+    app = conflict_app(
+        categorized("novel", "2026-01-06", 42.6, BOOKS, "小说"),
+        categorized("blank", "2026-01-08", 42.6, BOOKS, ""),
+    )
+    plan = plan_of(app, [BOOK_ROW])
+    row = plan["rows"][0]
+    assert row["status"] == "ambiguous" and row["suggested"] is None
+    assert {c["id"]: c.get("diffs") for c in row["candidates"]} == {
+        "blank": None,
+        "novel": {"memo": {"bill": "纸飞机书店", "ledger": "小说"}},
+    }
+    path = tmp_path / "plan.json"
+    out = apply(app, plan, path, accept={"add", "memo"})
+    assert out["applied"] == 0 and not app.updated
+
+    saved = rec.load_plan(path)
+    saved["rows"][0]["decision"] = {"match": "novel", "append_memo": True}
+    rec.save_plan(path, saved)
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept=set())
+    assert out["counts"] == {"matched": 1} and app.txs[0]["memo"] == "小说 | 纸飞机书店"
+
+
+@pytest.mark.parametrize(
+    "excluded, kept",
+    [
+        # 留下的那笔备注能对上商户名称
+        (
+            categorized("novel", "2026-01-06", 42.6, BOOKS, "小说"),
+            categorized("named", "2026-01-08", 42.6, BOOKS, "纸飞机书店 小说"),
+        ),
+        # 被排除的那笔科目明确不同
+        (categorized("taxi", "2026-01-06", 42.6, TAXI, ""), categorized("blank", "2026-01-08", 42.6, BOOKS, "")),
+    ],
+)
+def test_a_sole_candidate_is_matched_when_the_other_entry_is_clearly_different(excluded, kept):
+    plan = plan_of(conflict_app(excluded, kept), [BOOK_ROW])
+    assert statuses(plan) == ["matched"] and plan["rows"][0]["match"]["id"] == kept["id"]
+
+
+def test_a_shop_of_the_same_kind_is_not_matched():
+    app = conflict_app(categorized("blue", "2026-01-06", 42.6, BOOKS, "蓝鲸书店"))
+    plan = plan_of(app, [BOOK_ROW])
+    assert statuses(plan) == ["mismatch"]
+    assert plan["rows"][0]["candidates"][0]["diffs"] == {"memo": {"bill": "纸飞机书店", "ledger": "蓝鲸书店"}}
+
+
+def test_memo_suggestions_are_rechecked_against_the_current_entry(capsys, tmp_path):
+    app = conflict_app(categorized("t", "2026-01-06", 42.6, BOOKS, ""))
+    plan = plan_of(app, [BOOK_ROW])
+    assert statuses(plan) == ["matched"] and plan["rows"][0]["suggested"]["action"] == "append_memo"
+    # 生成计划后，用户在 App 里把这笔改成了打车
+    app.txs[0].update(memo="蓝鲸出租车", category={"id": TAXI["id"], "name": TAXI["name"]})
+    expected = {"category": {"bill": "图书", "ledger": "打车"}, "memo": {"bill": "纸飞机书店", "ledger": "蓝鲸出租车"}}
+
+    path = tmp_path / "plan.json"
+    preview = apply(app, plan, path, accept={"memo"}, dry_run=True)
+    assert preview["actions"][0]["status"] == "needs_review" and preview["actions"][0]["diffs"] == expected
+
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept={"memo"})
+    assert out["counts"] == {"needs_review": 1} and out["applied"] == 0
+    assert out["results"][0]["diffs"] == expected and not app.updated and app.txs[0]["memo"] == "蓝鲸出租车"
+    saved = rec.load_plan(path)
+    assert saved["rows"][0]["result"]["status"] == "needs_review"
+
+    # 重跑仍然复核，不会因为上次处理过就写入
+    again = rec.apply_plan(app, saved, path, accept={"memo"})
+    assert again["counts"] == {"needs_review": 1} and not app.updated
+
+    # 用户确认是同一笔：明确的 match 照做
+    saved = rec.load_plan(path)
+    saved["rows"][0]["decision"] = {"match": "t", "append_memo": True}
+    rec.save_plan(path, saved)
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept={"memo"})
+    assert out["counts"] == {"matched": 1} and app.txs[0]["memo"] == "蓝鲸出租车 | 纸飞机书店"
+
+
+def test_an_entry_whose_subcategory_cannot_be_found_is_not_assumed_to_match():
+    # 账单写的是一级科目「交通」，流水的科目在账本里查不到：无法确认属于「交通」，交给用户确认
+    lost = tx("lost", "2026-01-08", 42.6)
+    lost["category"] = {"id": "c-deleted", "name": "已删除的科目"}
+    plan = plan_of(conflict_app(lost), [{**TAXI_ROW, "category": "交通"}])
+    diffs = plan["rows"][0]["candidates"][0]["diffs"]
+    assert (
+        statuses(plan) == ["mismatch"] and diffs["category"]["bill"] == "交通" and "查不到" in diffs["category"]["note"]
+    )
+
+
+def test_a_deleted_entry_is_left_for_review_and_the_other_rows_go_on(tmp_path):
+    app = conflict_app(
+        categorized("gone", "2026-01-06", 42.6, BOOKS, ""), categorized("kept", "2026-01-20", 9.9, BOOKS, "")
+    )
+    rows = [BOOK_ROW, {**BOOK_ROW, "date": "2026-01-20", "amount": "9.90"}]
+    plan = plan_of(app, rows)
+    assert statuses(plan) == ["matched", "matched"]
+    app.txs = [t for t in app.txs if t["id"] != "gone"]  # 生成计划后被删掉
+    path = tmp_path / "plan.json"
+    preview = apply(app, plan, path, accept={"memo"}, dry_run=True)
+    assert [(a["row"], a["status"]) for a in preview["actions"]] == [(1, "needs_review"), (2, "planned")]
+    assert "missing" in preview["actions"][0]["diffs"]
+
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept={"memo"})
+    assert out["counts"] == {"needs_review": 1, "memo_appended": 1}
+    assert [t["memo"] for t in app.txs] == ["纸飞机书店"]
+
+
+def test_dry_run_reports_a_lookup_error_on_its_row(tmp_path):
+    app = conflict_app(categorized("t", "2026-01-06", 42.6, BOOKS, ""))
+    plan = plan_of(app, [BOOK_ROW])
+    path = tmp_path / "plan.json"
+
+    def offline(*a, **kw):
+        raise NetworkError("连接超时")
+
+    app.get_tx = offline
+    preview = apply(app, plan, path, accept={"memo"}, dry_run=True)
+    assert preview["actions"][0]["status"] == "error" and preview["actions"][0]["error"]["code"] == "NETWORK_ERROR"
+
+
+def test_lookup_failures_other_than_not_found_are_not_taken_as_no_conflict():
+    # 查科目时网络出错：不能当作「无法判断、没有冲突」而默默匹配
+    class Flaky(FakeApp):
+        def lookup(self, kind, query, **kw):
+            if kind == "category":
+                raise NetworkError("连接超时")
+            return super().lookup(kind, query, **kw)
+
+    app = Flaky([categorized("taxi", "2026-01-08", 42.6, TAXI, "")])
+    app.categories = [TRAFFIC, TAXI, BOOKS]
+    with pytest.raises(NetworkError):
+        plan_of(app, [BOOK_ROW])
+
+
+def test_a_supporting_entry_claimed_by_another_row_does_not_leave_a_blank_one_matched(tmp_path):
+    # 两笔「纸飞机书店」：1 月 8 日那笔被第二行认领后，第一行只剩 1 月 4 日的空备注流水，不能自动匹配
+    app = conflict_app(
+        categorized("unrelated", "2026-01-04", 42.6, BOOKS, ""),
+        categorized("novel", "2026-01-06", 42.6, BOOKS, "小说"),
+        categorized("named", "2026-01-08", 42.6, BOOKS, "纸飞机书店"),
+    )
+    plan = plan_of(app, [BOOK_ROW, {**BOOK_ROW, "date": "2026-01-11"}])
+    assert statuses(plan) == ["ambiguous", "matched"] and plan["rows"][1]["match"]["id"] == "named"
+    assert {c["id"] for c in plan["rows"][0]["candidates"]} == {"unrelated", "novel"}
+    apply(app, plan, tmp_path / "plan.json", accept={"add", "memo"})
+    assert {t["id"]: t["memo"] for t in app.txs}["unrelated"] == ""
+
+
+def test_a_shop_sharing_only_a_name_suffix_is_not_annotated(tmp_path):
+    app = conflict_app(categorized("blue", "2026-01-08", 42.6, BOOKS, "蓝鲸书屋"))
+    plan = plan_of(app, [{**BOOK_ROW, "description": "纸飞机书屋"}])
+    assert statuses(plan) == ["mismatch"] and plan["rows"][0]["suggested"] is None
+    apply(app, plan, tmp_path / "plan.json", accept={"add", "memo"})
+    assert app.txs[0]["memo"] == "蓝鲸书屋" and not app.updated
+
+
+@pytest.mark.parametrize(
+    "change, field",
+    [
+        ({"amount": 75.0}, "amount"),
+        ({"time": "2026-01-20T12:00:00+08:00"}, "missing"),  # 改了日期：在计划里的日期上找不到
+        ({"type": "income"}, "side"),
+    ],
+)
+def test_memo_is_not_appended_when_the_match_itself_no_longer_holds(tmp_path, change, field):
+    app = conflict_app(categorized("t", "2026-01-06", 42.6, BOOKS, ""))
+    plan = plan_of(app, [BOOK_ROW])
+    assert statuses(plan) == ["matched"]
+    app.txs[0].update(change)  # 生成计划后，流水被改了金额 / 日期 / 类型
+    path = tmp_path / "plan.json"
+    preview = apply(app, plan, path, accept={"memo"}, dry_run=True)
+    assert preview["actions"][0]["status"] == "needs_review" and field in preview["actions"][0]["diffs"]
+    out = rec.apply_plan(app, rec.load_plan(path), path, accept={"memo"})
+    assert out["counts"] == {"needs_review": 1} and field in out["results"][0]["diffs"]
+    assert app.txs[0]["memo"] == "" and not app.updated
+
+
+@pytest.mark.parametrize("named_first", [True, False])
+def test_rows_sharing_candidates_are_paired_by_merchant_evidence_before_time(tmp_path, named_first):
+    # 同日同额的两行共享两笔候选：备注能对上「纸飞机书店」的流水归那一行，不按行序或时间配对
+    blank = categorized("blank", "2026-01-06", 42.6, BOOKS, "")
+    named = categorized("named", "2026-01-06", 42.6, BOOKS, "纸飞机书店")
+    blank["time"], named["time"] = "2026-01-06T10:00:00+08:00", "2026-01-06T11:00:00+08:00"
+    app = conflict_app(blank, named)
+    rows = [BOOK_ROW, {**BOOK_ROW, "description": "书店"}]
+    plan = plan_of(app, rows if named_first else rows[::-1])
+    matches = {r["bill"]["description"]: r["match"]["id"] for r in plan["rows"]}
+    assert statuses(plan) == ["matched", "matched"] and matches == {"纸飞机书店": "named", "书店": "blank"}
+    apply(app, plan, tmp_path / "plan.json", accept={"add", "memo"})
+    assert {t["id"]: t["memo"] for t in app.txs} == {"blank": "书店", "named": "纸飞机书店"}

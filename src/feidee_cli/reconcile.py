@@ -6,7 +6,8 @@
 
    - ``matched``：已记（同账户、同币种、结算金额相同、日期在窗口内），附对应的流水；
    - ``to_add``：账本里没有，建议补记（附补记用的记账参数）；
-   - ``mismatch``：有差异 —— 附近有金额或日期对不上的流水，或账单币种与账户币种不同，交给用户判断；
+   - ``mismatch``：有差异 —— 附近有金额或日期对不上的流水；金额、日期相符，但流水的科目或备注与账单
+     明显不同（可能是另一笔消费）；转账的对方账户与账单不同；或账单币种与账户币种不同。交给用户判断；
    - ``ambiguous``：有多个候选流水，交给用户选择。
 
    一笔流水最多对应账单的一行：同日同额的两行是两笔独立的消费，不会都算作同一笔已记流水。
@@ -14,7 +15,7 @@
 2. ``apply``：只执行用户确认过的操作（``--accept`` 批量接受建议，或在计划文件里逐行写 ``decision``）。
    每处理一行就把结果（流水 ID、状态）写回计划文件；再次运行时跳过已成功的行。
    补记前先检查生成计划之后账本里新出现的流水，已有完全相同的一笔（例如上次提交成功、但没来得及写回结果）
-   就直接认领，不重复提交。
+   就直接认领，不重复提交。补备注前重新读取流水、复核科目和备注，有冲突时不写入（结果为 ``needs_review``）。
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import math
 import os
 import re
 import tempfile
+import unicodedata
 from collections import defaultdict
 from datetime import date, timedelta
 from pathlib import Path
@@ -39,6 +41,7 @@ PLAN_VERSION = 1
 NEAR_EXTRA_DAYS = 7  # 金额相同、日期超出窗口但在「窗口 + 7 天」内的流水，列为日期有差异
 MEMO_SEPARATOR = " | "
 DONE_STATUSES = {"added", "already_present", "memo_appended", "memo_unchanged", "updated", "matched"}
+NEEDS_REVIEW = "needs_review"  # 补备注前复核发现冲突，没有写入；这一行仍待确认
 
 # 账单字段及可接受的列名（英文字段名，或常见的中文列名）
 FIELDS: dict[str, tuple[str, ...]] = {
@@ -329,6 +332,360 @@ def new_memo(old: str | None, text: str | None) -> str | None:
     return f"{old}{MEMO_SEPARATOR}{text}" if old else text
 
 
+# ---- 账单描述与流水备注是否指向同一笔消费 ----
+# 描述里常见、却不指向具体商户的文字（支付渠道、交易方式、公司后缀），比较前去掉。长的在前，避免「支付宝」只去掉「支付」
+_GENERIC_TERMS = (
+    "支付宝",
+    "财付通",
+    "微信支付",
+    "微信",
+    "云闪付",
+    "银联在线",
+    "银联",
+    "京东支付",
+    "美团支付",
+    "抖音支付",
+    "快捷支付",
+    "网上支付",
+    "网银支付",
+    "扫码支付",
+    "二维码支付",
+    "在线支付",
+    "无卡支付",
+    "消费",
+    "支付",
+    "付款",
+    "收款",
+    "交易",
+    "刷卡",
+    "退款",
+    "还款",
+    "转账",
+    "转入",
+    "转出",
+    "特约商户",
+    "商户",
+    "股份有限公司",
+    "有限责任公司",
+    "有限公司",
+    "公司",
+)
+_GENERIC_RE = re.compile(
+    "|".join(map(re.escape, sorted(_GENERIC_TERMS, key=len, reverse=True)))
+    + r"|\b(?:apple|google|samsung|wechat|union|ali)\s*pay\b"
+)
+_GENERIC_WORDS = {
+    "pos",
+    "alipay",
+    "tenpay",
+    "pay",
+    "payment",
+    "purchase",
+    "online",
+    "visa",
+    "mastercard",
+    "card",
+    "co",
+    "ltd",
+    "inc",
+    "llc",
+    "limited",
+    "company",
+    "corp",
+    "the",
+    "www",
+    "com",
+}
+# 行业词、用途词：只说明是哪类商户、买了什么，不能区分商户。「纸飞机书店」和「蓝鲸书店」只有「书店」相同，仍是两家店；
+# 备注只写了「咖啡」「午饭」，说明不了是哪一家，不算与账单上的商户冲突
+_KIND_TERMS = (
+    "早餐",
+    "早饭",
+    "午餐",
+    "午饭",
+    "晚餐",
+    "晚饭",
+    "夜宵",
+    "宵夜",
+    "零食",
+    "饮料",
+    "买菜",
+    "书店",
+    "书城",
+    "书局",
+    "超市",
+    "便利店",
+    "商店",
+    "商场",
+    "商城",
+    "百货",
+    "专卖店",
+    "旗舰店",
+    "门店",
+    "分店",
+    "小店",
+    "餐厅",
+    "餐馆",
+    "饭店",
+    "饭馆",
+    "酒楼",
+    "酒店",
+    "宾馆",
+    "咖啡馆",
+    "咖啡店",
+    "咖啡",
+    "奶茶",
+    "面包",
+    "烘焙",
+    "快餐",
+    "小吃",
+    "面馆",
+    "外卖",
+    "水果",
+    "生鲜",
+    "大药房",
+    "药房",
+    "药店",
+    "医院",
+    "诊所",
+    "加油站",
+    "停车场",
+    "出租车",
+    "打车",
+    "出行",
+    "电影院",
+    "影城",
+    "影院",
+)
+# 公司名里常见、但不能区分商户的词，以及地名：「深圳某某科技」和「北京另一家科技」只有「科技」相同
+_NAME_FILLERS = (
+    "电子商务",
+    "科技",
+    "信息",
+    "技术",
+    "网络",
+    "电子",
+    "商务",
+    "贸易",
+    "实业",
+    "发展",
+    "文化",
+    "传媒",
+    "服务",
+    "管理",
+    "咨询",
+    "集团",
+    "控股",
+    "投资",
+    "企业",
+    "国际",
+    "工作室",
+    "餐饮",
+    "中心",
+)
+_PLACES = (
+    "中国 北京 上海 天津 重庆 香港 澳门 台湾 河北 山西 辽宁 吉林 黑龙江 江苏 浙江 安徽 福建 江西 山东 河南 湖北 湖南 广东 海南 "
+    "四川 贵州 云南 陕西 甘肃 青海 内蒙古 广西 西藏 宁夏 新疆 广州 深圳 杭州 南京 苏州 成都 武汉 西安 长沙 郑州 青岛 厦门 宁波 "
+    "合肥 济南 福州 昆明 大连 沈阳 哈尔滨 长春 石家庄 太原 南昌 南宁 贵阳 海口 三亚 兰州 银川 西宁 乌鲁木齐 拉萨 呼和浩特 东莞 "
+    "佛山 珠海 无锡 台北"
+).split()
+_KIND_RE = re.compile(
+    "(?:"
+    + "|".join(map(re.escape, sorted(_PLACES, key=len, reverse=True)))
+    + ")(?:特别行政区|自治区|省|市|区|县)?|"
+    + "|".join(map(re.escape, sorted(_KIND_TERMS + _NAME_FILLERS, key=len, reverse=True)))
+)
+_KIND_WORDS = {
+    "store",
+    "shop",
+    "mall",
+    "market",
+    "supermarket",
+    "cafe",
+    "coffee",
+    "restaurant",
+    "bakery",
+    "hotel",
+    "pharmacy",
+    "taxi",
+    "cab",
+    "ride",
+    "trip",
+    "station",
+}
+_CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff"
+_RUN_RE = re.compile(f"[{_CJK}]+|[^\\W_{_CJK}]+")
+
+
+def _text_sig(text: Any, *, drop_kinds: bool = False) -> tuple[set[str], set[str]] | None:
+    """文字里可比较的部分：(外文词, 中日韩文字的相邻两字)；只剩通用词、数字或单个字时返回 None。
+
+    单个汉字不参与比较（「飞」说明不了是「纸飞机书店」）。两字以上的一段文字包含在另一段里时，二者必有相同的相邻两字。
+
+    drop_kinds 时再去掉行业词、用途词、公司名里的常见词和地名，只留能区分商户的部分。
+    """
+    if not text:
+        return None
+    s = _GENERIC_RE.sub(" ", unicodedata.normalize("NFKC", str(text)).lower())
+    if drop_kinds:
+        s = _KIND_RE.sub(" ", s)
+    words: set[str] = set()
+    grams: set[str] = set()
+    for run in _RUN_RE.findall(s):
+        if re.match(f"[{_CJK}]", run):
+            grams |= {run[i : i + 2] for i in range(len(run) - 1)}
+        elif len(run) >= 2 and not run.isdigit() and run not in _GENERIC_WORDS:
+            if not (drop_kinds and run in _KIND_WORDS):
+                words.add(run)
+    if not words and not grams:
+        return None
+    return words, grams
+
+
+def _same_text(a: tuple[set[str], set[str]], b: tuple[set[str], set[str]]) -> bool:
+    """两段文字有共同的外文词（或一个是另一个的前缀，至少 4 个字母），或有相同的相邻两字：可能说的是同一家商户。"""
+    if a[0] & b[0] or a[1] & b[1]:
+        return True
+    return any(x.startswith(y) or y.startswith(x) for x in a[0] for y in b[0] if min(len(x), len(y)) >= 4)
+
+
+def _text_relation(a: Any, b: Any) -> str | None:
+    """两段商户文字的关系："same"（名称有共同部分）、"differ"（明显不同）或 None（无法判断）。
+
+    只比较能区分商户的部分：一方为空，或只有通用词、行业词、用途词（「书店」「咖啡」「午饭」）时无法判断。
+    只有结尾相同、前面的名称不同（「纸飞机书屋」和「蓝鲸书屋」，「纸飞机亲子书屋」和「蓝鲸亲子书屋」）也算不同：
+    相同的结尾多半是店名后缀，不能指望词表收全所有后缀。
+    """
+    da, db = _text_sig(a, drop_kinds=True), _text_sig(b, drop_kinds=True)
+    if da is None or db is None:
+        return None
+    if not _same_text(da, db):
+        return "differ"
+    ra, rb = _drop_shared_suffix(_text_runs(a), _text_runs(b))
+    if ra is not None:
+        sa, sb = _text_sig(" ".join(ra), drop_kinds=True), _text_sig(" ".join(rb), drop_kinds=True)
+        if sa is not None and sb is not None and not _same_text(sa, sb):
+            return "differ"
+    return "same"
+
+
+def _text_runs(text: Any) -> list[str]:
+    """去掉通用词、行业词等之后剩下的各段文字（中日韩文字段和外文词）。"""
+    s = _KIND_RE.sub(" ", _GENERIC_RE.sub(" ", unicodedata.normalize("NFKC", str(text)).lower()))
+    return _RUN_RE.findall(s)
+
+
+def _drop_shared_suffix(ra: list[str], rb: list[str]) -> tuple[list[str] | None, list[str]]:
+    """两边的中日韩文字段有相同的结尾（至少两个字），且结尾前面各自还有至少两个字时，去掉最长的相同结尾。
+
+    没有这样的结尾时返回 (None, rb)。
+    """
+    cut_a, cut_b = [0] * len(ra), [0] * len(rb)
+    for i, x in enumerate(ra):
+        for j, y in enumerate(rb):
+            if not (re.match(f"[{_CJK}]", x) and re.match(f"[{_CJK}]", y)):
+                continue
+            n = len(os.path.commonprefix([x[::-1], y[::-1]]))
+            if n >= 2 and len(x) - n >= 2 and len(y) - n >= 2:
+                cut_a[i], cut_b[j] = max(cut_a[i], n), max(cut_b[j], n)
+    if not any(cut_a):
+        return None, rb
+    return [x[: len(x) - c] for x, c in zip(ra, cut_a)], [y[: len(y) - c] for y, c in zip(rb, cut_b)]
+
+
+def _memo_relations(row: dict[str, Any], tx: dict[str, Any]) -> list[tuple[str, str | None]]:
+    return [(t, _text_relation(t, tx.get("memo"))) for t in (row.get("description"), row.get("memo")) if t]
+
+
+def _memo_conflict(row: dict[str, Any], tx: dict[str, Any]) -> dict[str, Any] | None:
+    """流水备注与账单描述（或账单备注）明显指向不同商户时返回差异；任一方为空、只有通用词或行业词时不算冲突。"""
+    rel = _memo_relations(row, tx)
+    if any(r == "same" for _, r in rel):
+        return None
+    differ = [t for t, r in rel if r == "differ"]
+    return {"bill": differ[0], "ledger": tx.get("memo")} if differ else None
+
+
+def memo_supports(row: dict[str, Any], tx: dict[str, Any]) -> bool:
+    """流水备注能对上账单的商户名称（不只是行业词相同）。"""
+    return any(r == "same" for _, r in _memo_relations(row, tx))
+
+
+CONFLICT_LABELS = {"category": "科目", "counter_account": "对方账户", "memo": "备注"}
+REVIEW_LABELS = {
+    "missing": "流水",
+    "side": "账户或收支类型",
+    "amount": "金额",
+    "currency": "币种",
+    "date": "日期",
+    **CONFLICT_LABELS,
+}
+
+
+class Conflicts:
+    """账单行和一笔金额、日期都相符的流水，科目、对方账户或备注是否明显指向另一笔。"""
+
+    def __init__(self, app: Any):
+        self.app = app
+        self._found: dict[tuple[str, str, str | None], dict[str, Any] | None] = {}
+
+    def _lookup(self, kind: str, query: str, ctype: str | None = None) -> dict[str, Any] | None:
+        key = (kind, query, ctype)
+        if key not in self._found:
+            try:
+                kw = {"cat_type": ctype} if ctype else {}
+                self._found[key] = self.app.lookup(kind, query, **kw)
+            except (NotFound, Ambiguous):
+                self._found[key] = None  # 账本里找不到或有重名：无法判断，不算冲突
+            # 网络、登录等其他错误照常抛出：查询失败不能当作「没有冲突」
+        return self._found[key]
+
+    def category(self, row: dict[str, Any], tx: dict[str, Any]) -> dict[str, Any] | None:
+        want, have, ctype = row.get("category"), tx.get("category") or {}, tx.get("type")
+        have_id = _ref_id(have)
+        if not want or ctype not in ("payout", "income") or have_id in (None, "", "0"):
+            return None
+        if have.get("name") and str(have["name"]).strip() == str(want).strip():
+            return None
+        cat = self._lookup("category", str(want), ctype)
+        if cat is None or str(cat.get("id")) == have_id:
+            return None
+        if not cat.get("is_leaf", True):  # 账单写的是一级科目：流水记在它的子科目下也算相符
+            own = self._lookup("category", have_id, ctype)
+            if own is None:  # 查不到流水的科目，无法确认它属于这个一级科目：交给用户确认，不默认相符
+                return {
+                    "bill": want,
+                    "ledger": have.get("name") or have_id,
+                    "note": f"账本里查不到这笔流水的科目，无法确认它是否属于「{want}」",
+                }
+            if str(own.get("parent_id")) == str(cat.get("id")):
+                return None
+        return {"bill": want, "ledger": have.get("name") or have_id}
+
+    def counter_account(self, row: dict[str, Any], tx: dict[str, Any], account_id: str) -> dict[str, Any] | None:
+        """转账的另一侧账户与账单的 counter_account 不同。"""
+        want = row.get("counter_account")
+        if not want or tx.get("type") != "transfer":
+            return None
+        other = tx.get("to_account") if _ref_id(tx.get("account")) == account_id else tx.get("account")
+        other_id = _ref_id(other)
+        acc = self._lookup("account", str(want))
+        if other_id is None or acc is None or str(acc.get("id")) == other_id:
+            return None
+        return {"bill": want, "ledger": other.get("name") or other_id}
+
+    def __call__(self, row: dict[str, Any], tx: dict[str, Any], account_id: str) -> dict[str, Any]:
+        diffs: dict[str, Any] = {}
+        if c := self.category(row, tx):
+            diffs["category"] = c
+        if c := self.counter_account(row, tx, account_id):
+            diffs["counter_account"] = c
+        # 转账（还款、账户间转钱）由两侧账户确定，账单摘要和备注常常各写各的，不比较文字
+        if tx.get("type") != "transfer" and (m := _memo_conflict(row, tx)):
+            diffs["memo"] = m
+        return diffs
+
+
 class Ledger:
     """计划用到的账本数据：账户、按账户查出的流水。"""
 
@@ -390,13 +747,16 @@ def build_plan(
     by_id = {str(t["id"]): t for t in txs}
 
     # 每行的精确候选：同账户、方向/类型相符、同币种、结算金额相同、日期在窗口内。
-    # 候选以 (流水 ID, 账户 ID) 表示：一笔转账的转出、转入两侧可以分别对应账单里不同账户的一行
+    # 候选以 (流水 ID, 账户 ID) 表示：一笔转账的转出、转入两侧可以分别对应账单里不同账户的一行。
+    # 科目、对方账户或备注与账单明显不同的流水（例如备注是另一家商户）不算完全相符，单独记下，留给用户确认
+    conflicts = Conflicts(app)
     exact: dict[str, list[tuple[str, str]]] = {}
+    clashing: dict[str, list[tuple[tuple[str, str], dict[str, Any]]]] = {}
     for row in rows:
         acc = accounts[row_key(row)]
         acc_id = str(acc["id"])
         cur = row["currency"] or _cur(acc.get("currency"))
-        found = []
+        found, clash = [], []
         for tx in txs:
             side = _side(row, tx, acc_id)
             off = _offset(row, tx)
@@ -404,9 +764,17 @@ def build_plan(
                 continue
             amount, tx_cur = side
             if _same_money(amount, abs(row["amount"])) and (not cur or not tx_cur or cur == _cur(tx_cur)):
-                found.append((str(tx["id"]), acc_id))
-        found.sort(key=lambda s: (abs(_offset(row, by_id[s[0]]) or 0), by_id[s[0]].get("time") or ""))
-        exact[row_key(row)] = found
+                slot = (str(tx["id"]), acc_id)
+                if diffs := conflicts(row, tx, acc_id):
+                    clash.append((slot, diffs))
+                else:
+                    found.append(slot)
+
+        def nearest(slot: tuple[str, str], row: dict[str, Any] = row) -> tuple[int, str]:
+            return abs(_offset(row, by_id[slot[0]]) or 0), by_id[slot[0]].get("time") or ""
+
+        exact[row_key(row)] = sorted(found, key=nearest)
+        clashing[row_key(row)] = sorted(clash, key=lambda c: nearest(c[0]))
 
     # 一对一分配：只有一个候选的行先认领；多行共享同一组候选且行数不少于候选数时按时间顺序对应
     assigned: dict[str, tuple[str, str]] = {}  # row key -> (tx id, 依据)
@@ -416,11 +784,49 @@ def build_plan(
     def free(key: str) -> list[tuple[str, str]]:
         return [slot for slot in exact[key] if slot not in claimed]
 
+    def held(key: str) -> bool:
+        """这一行不自动匹配、交给用户确认。
+
+        备注只按字面比较，可能误判（「小说」也可能就是这家书店）。还有只因备注冲突被排除、尚未被别的行认领的流水时，
+        不能让没有文字佐证（备注为空或只有行业词）的流水成为这一行的候选。按当前尚未认领的候选判断：
+        有佐证的流水被别的行认领之后，剩下的空备注流水不能接替它。
+        """
+        weak = [slot for slot, diffs in clashing[key] if set(diffs) == {"memo"} and slot not in claimed]
+        return bool(weak) and not any(memo_supports(keyed[key], by_id[i]) for i, _ in free(key))
+
+    support_cache: dict[tuple[str, str], bool] = {}
+
+    def supported(key: str) -> list[tuple[str, str]]:
+        """这一行尚未被认领的候选里，备注能对上账单商户名称的。"""
+        out = []
+        for slot in free(key):
+            if (key, slot[0]) not in support_cache:
+                support_cache[(key, slot[0])] = memo_supports(keyed[key], by_id[slot[0]])
+            if support_cache[(key, slot[0])]:
+                out.append(slot)
+        return out
+
     progress = True
     while progress:
         progress = False
+        # 先按商户佐证分配：备注能对上账单商户名称的流水，只有这一行指向它时归这一行，不按行序或时间猜
+        backers: dict[tuple[str, str], list[str]] = defaultdict(list)
         for key in keyed:
-            if key not in assigned and len(free(key)) == 1:
+            if key not in assigned:
+                for slot in supported(key):
+                    backers[slot].append(key)
+        for key in keyed:
+            if key in assigned:
+                continue
+            sup = supported(key)
+            if len(sup) == 1 and backers[sup[0]] == [key]:
+                assigned[key] = (sup[0][0], "金额、日期相符，且备注能对上账单商户名称的流水")
+                claimed.add(sup[0])
+                progress = True
+        if progress:
+            continue
+        for key in keyed:
+            if key not in assigned and len(free(key)) == 1 and not held(key):
                 slot = free(key)[0]
                 assigned[key] = (slot[0], "同账户、同币种、金额相同、日期在窗口内的唯一流水")
                 claimed.add(slot)
@@ -429,7 +835,7 @@ def build_plan(
             continue
         groups: dict[frozenset[tuple[str, str]], list[str]] = defaultdict(list)
         for key in keyed:
-            if key not in assigned and len(free(key)) >= 2:
+            if key not in assigned and len(free(key)) >= 2 and not held(key):
                 groups[frozenset(free(key))].append(key)
         for ids, keys in groups.items():
             if len(keys) >= len(ids):
@@ -465,21 +871,45 @@ def build_plan(
             entry["suggested"] = (
                 {"action": "append_memo", "tx_id": tx["id"], "text": text, "memo": memo} if memo else None
             )
-        elif len(free(key)) >= 2:
+        elif len(free(key)) >= 2 or (free(key) and held(key)):
             cands = [_brief(by_id[i], date_offset=_offset(row, by_id[i])) for i, _ in free(key)]
-            entry.update(
-                status="ambiguous",
-                basis=f"有 {len(cands)} 笔流水的账户、币种、金额都相符，无法确定是哪一笔",
-                candidates=cands,
-                suggested=None,
-            )
+            basis = f"有 {len(cands)} 笔流水的账户、币种、金额都相符，无法确定是哪一笔"
+            if held(key):
+                clash = [
+                    _brief(by_id[i], date_offset=_offset(row, by_id[i]), diffs=diffs)
+                    for (i, a), diffs in clashing[key]
+                    if (i, a) not in claimed
+                ]
+                basis = (
+                    f"有 {len(cands) + len(clash)} 笔流水金额、日期都相符：{len(clash)} 笔的备注与账单不同，"
+                    "其余的备注里没有能对上账单的商户名称，无法确定是哪一笔"
+                )
+                cands += clash
+            entry.update(status="ambiguous", basis=basis, candidates=cands, suggested=None)
         else:
-            near = _near_candidates(row, txs, acc_id, cur, window, tolerance, claimed)
+            clash = [
+                _brief(by_id[i], date_offset=_offset(row, by_id[i]), diffs=diffs)
+                for (i, a), diffs in clashing[key]
+                if (i, a) not in claimed
+            ]
+            near = clash + _near_candidates(row, txs, acc_id, cur, window, tolerance, claimed, conflicts)
             if row["currency"] and acc_cur and row["currency"] != acc_cur:
                 entry.update(
                     status="mismatch",
                     basis=f"账单币种 {row['currency']} 与账户「{acc.get('name')}」的币种 {acc_cur} 不同",
                     diffs={"currency": {"bill": row["currency"], "account": acc_cur}},
+                    candidates=near,
+                    suggested=None,
+                )
+            elif clash:
+                fields = {f for c in clash for f in c["diffs"]}
+                what = "和".join(label for f, label in CONFLICT_LABELS.items() if f in fields)
+                entry.update(
+                    status="mismatch",
+                    basis=(
+                        f"有 {len(clash)} 笔流水金额、日期都相符，但{what}与账单不同，可能是另一笔消费，"
+                        "需要确认是不是同一笔"
+                    ),
                     candidates=near,
                     suggested=None,
                 )
@@ -491,7 +921,7 @@ def build_plan(
                     suggested=None,
                 )
             else:
-                taken = {i for i, a in exact[key] if (i, a) in claimed}
+                taken = {i for i, a in exact[key] + [c[0] for c in clashing[key]] if (i, a) in claimed}
                 basis = "账本里没有对应的流水"
                 if taken:
                     rows_of = [
@@ -599,8 +1029,12 @@ def _near_candidates(
     window: int,
     tolerance: float,
     claimed: set[tuple[str, str]],
+    conflicts: Conflicts | None = None,
 ) -> list[dict[str, Any]]:
-    """有差异的候选：金额接近（或等于原币金额）且日期在窗口内，或金额相同但日期稍远。"""
+    """有差异的候选：金额接近（或等于原币金额）且日期在窗口内，或金额相同但日期稍远。
+
+    同时列出这些候选的科目、对方账户、备注与账单的差异，方便判断是不是同一笔。
+    """
     target = abs(row["amount"])
     out = []
     for tx in txs:
@@ -632,6 +1066,8 @@ def _near_candidates(
                 "days": off,  # 相对交易日与入账日中较近的那一天
             }
         if diffs:
+            if conflicts is not None:
+                diffs.update(conflicts(row, tx, acc_id))
             out.append(_brief(tx, date_offset=off, diffs=diffs))
     out.sort(key=lambda c: (abs(c["date_offset"]), c.get("time") or ""))
     return out
@@ -1050,10 +1486,24 @@ def apply_plan(
         for e in rows
         if not _done(e) and e["status"] != "matched" and not any(e is a for a, _ in actions)
     ]
+    conflicts = Conflicts(app)
+    window = int((plan.get("options") or {}).get("window", 3))
     if dry_run:
+        described = []
+        for entry, action in actions:
+            out = _describe(entry, action, built.get(entry["key"]))
+            if action["action"] == "append_memo":
+                try:
+                    _, diffs = _recheck_memo(app, conflicts, entry, action, window)
+                except FeideeError as e:  # 例如网络出错：预览里标出这一行，其余照常预览
+                    out.update(status="error", error=e.to_dict())
+                else:
+                    if diffs:
+                        out.update(status=NEEDS_REVIEW, diffs=diffs)
+            described.append(out)
         return {
             "dry_run": True,
-            "actions": [_describe(entry, action, built.get(entry["key"])) for entry, action in actions],
+            "actions": described,
             "already_done": done_before,
             "undecided": pending,
         }
@@ -1089,7 +1539,7 @@ def apply_plan(
         entry["result"] = {"status": "pending", "action": action["action"], "at": _now(), **trace}
         save_plan(path, plan)
         try:
-            result = _execute(app, entry, action, built.get(entry["key"]), fresh, claimed)
+            result = _execute(app, entry, action, built.get(entry["key"]), fresh, claimed, conflicts, window)
         except FeideeError as e:
             entry["result"] = {
                 "status": "failed",
@@ -1116,7 +1566,7 @@ def apply_plan(
         counts[r["status"]] += 1
     return {
         "plan": str(path),
-        "applied": sum(v for k, v in counts.items() if k != "skipped"),
+        "applied": sum(v for k, v in counts.items() if k not in ("skipped", NEEDS_REVIEW)),
         "counts": dict(counts),
         "results": results,
         "already_done": done_before,
@@ -1231,6 +1681,40 @@ def _find_tx(app: Any, tx_id: str, days: list[str]) -> dict[str, Any]:
     raise last or NotFound(f"找不到流水 {tx_id}")
 
 
+def _recheck_memo(
+    app: Any, conflicts: Conflicts, entry: dict[str, Any], action: dict[str, Any], window: int
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """补备注前读出流水的当前状态，重新检查它是否仍与账单相符。
+
+    计划生成之后流水可能被改过，旧版本生成的计划也没有做过科目、备注的检查。检查生成计划时的匹配条件
+    （账户与收支类型、结算金额、币种、日期窗口），以及科目、对方账户、备注。返回 (流水, 差异)；
+    在计划里的日期上找不到这笔流水（已删除或改了日期）时返回 (None, 差异)。
+    """
+    tx_id = str(action["tx_id"])
+    cand = _candidate(entry, tx_id) or {}
+    bill, acc_id = entry["bill"], str(entry["account"]["id"])
+    try:
+        tx = _find_tx(app, tx_id, [str(cand.get("time") or ""), bill["date"]])
+    except NotFound:
+        return None, {"missing": {"note": f"在计划里的日期上找不到流水 {tx_id}，可能已被删除或改了日期"}}
+    diffs: dict[str, Any] = {}
+    side = _side(bill, tx, acc_id)
+    if side is None:
+        diffs["side"] = {"note": "流水的账户或收支类型已和账单对不上"}
+    else:
+        amount, tx_cur = side
+        target = abs(bill["amount"])
+        if not _same_money(amount, target):
+            diffs["amount"] = {"bill": target, "ledger": amount}
+        cur = _cur(bill.get("currency")) or _cur(entry["account"].get("currency"))
+        if cur and tx_cur and cur != _cur(tx_cur):
+            diffs["currency"] = {"bill": cur, "ledger": _cur(tx_cur)}
+    off = _offset(bill, tx)
+    if off is None or abs(off) > window:
+        diffs["date"] = {"bill": bill["date"], "ledger": str(tx.get("time"))[:10], "days": off}
+    return tx, {**diffs, **conflicts(bill, tx, acc_id)}
+
+
 def _execute(
     app: Any,
     entry: dict[str, Any],
@@ -1238,6 +1722,8 @@ def _execute(
     built: tuple[str, Any, dict[str, Any]] | None,
     fresh: list[dict[str, Any]],
     claimed: set[str],
+    conflicts: Conflicts,
+    window: int,
 ) -> dict[str, Any]:
     bill = entry["bill"]
     kind = action["action"]
@@ -1254,7 +1740,27 @@ def _execute(
     cand = _candidate(entry, tx_id) or {}
     if kind == "match" and not action.get("append_memo"):
         return {"status": "matched", "tx_id": cand.get("id", tx_id)}
-    tx = _find_tx(app, tx_id, [str(cand.get("time") or ""), bill["date"]])
+    if kind == "append_memo":
+        # 接受的是计划里的建议：写入前复核。用户逐行写的 match / update 是明确的决定，照做
+        found, diffs = _recheck_memo(app, conflicts, entry, action, window)
+        if found is None or diffs:
+            message = (
+                diffs["missing"]["note"] + "，没有补备注"
+                if found is None
+                else "流水的"
+                + "、".join(REVIEW_LABELS[f] for f in REVIEW_LABELS if f in diffs)
+                + "与账单不同，没有补备注"
+            )
+            return {
+                "status": NEEDS_REVIEW,
+                "tx_id": tx_id,
+                "diffs": diffs,
+                "message": message,
+                "hint": '确认是同一笔后在 decision 里写 {"match": "<流水ID>", "append_memo": true}',
+            }
+        tx = found
+    else:
+        tx = _find_tx(app, tx_id, [str(cand.get("time") or ""), bill["date"]])
     if kind in ("append_memo", "match"):
         memo = new_memo(tx.get("memo"), bill.get("description"))
         if memo is None:
