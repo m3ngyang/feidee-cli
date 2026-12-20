@@ -450,9 +450,9 @@ def tx_get(state: State, tx_id: str, on: str | None, days: int) -> None:
     output.emit_json(state.app.get_tx(tx_id, models.parse_day(on) if on else None, days))
 
 
-def _tx_fields(f):
+def _tx_fields(f, time_default: str = "默认现在"):
     f = click.option("--memo", "-m", help="备注")(f)
-    f = click.option("--time", "-t", "time_", help="时间：'YYYY-MM-DD HH:MM' / YYYY-MM-DD / HH:MM，默认现在")(f)
+    f = click.option("--time", "-t", "time_", help=f"时间：'YYYY-MM-DD HH:MM' / YYYY-MM-DD / HH:MM，{time_default}")(f)
     f = click.option("--store", help="商家")(f)
     f = click.option("--project", help="项目")(f)
     f = click.option("--member", help="成员")(f)
@@ -570,10 +570,14 @@ def tx_batch(state: State, file, dry_run: bool) -> None:
     output.emit_json({"created": len(results), "results": results})
 
 
+def _tx_update_fields(f):
+    return _tx_fields(f, time_default="不给则不改")
+
+
 @tx.command("update", context_settings=CTX)
 @click.argument("tx_id")
 @click.option("--amount", help="新金额")
-@_tx_fields
+@_tx_update_fields
 @click.option("--date", "on", help="该流水【原来】的日期，用于定位")
 @click.option("--days", default=90, show_default=True, help="未给 --date 时向前搜索的天数")
 @click.option("--dry-run", is_flag=True)
@@ -997,7 +1001,7 @@ def reconcile_apply(state: State, plan_file: Path, accept: tuple[str, ...], dry_
         {"match": "<流水ID>", "append_memo": true}   认定为某个候选流水（可顺便补备注）
         {"update": "<流水ID>", "fields": ["amount", "time"]}   把候选流水改成账单上的金额 / 日期
 
-    日期、金额、币种有冲突的行（mismatch）和多候选的行（ambiguous）只按 decision 处理，--accept 不会动它们。
+    有差异的行（mismatch）和多候选的行（ambiguous）只按 decision 处理，--accept 不会动它们。
     """
     from . import reconcile as rec
 

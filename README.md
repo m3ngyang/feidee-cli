@@ -7,7 +7,7 @@
 
 - 默认输出 JSON，错误也是结构化 JSON + 稳定的退出码；
 - 用名称而不是 ID 操作（`-c 晚餐 -a 招商银行`），解析不到或有歧义时返回候选，不会瞎猜；
-- 所有写操作（含删除）支持 `--dry-run` 预演，真正删除必须 `--yes`；
+- 记账、批量记账、修改、删除、对账都支持 `--dry-run` 预演，真正删除必须 `--yes`；
 - 随手记 App 扫码登录，CLI 不需要也不保存你的密码；
 - 同时支持**经典账本**和**神象云账本**，命令完全一样，按所选账本自动走对应接口。
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | 是什么 | 老的同步账本，老网页版 www.sui.com 能看到 | 随手记较新的云端账本（模板「神象云账本」），老网页版**看不到** |
 | 接口 | www.sui.com 的 `.do` / `.rmi` | yun.feidee.net 的 `cab-*-ws`（签名请求，Bearer token） |
-| ID | 数字 | **字符串**（18 位，超出 JSON 数字精度） |
+| ID | 数字 | **字符串**（18～19 位数字，超出 JSON 数字精度） |
 | 币种 | 单币种 | 多币种：每笔流水带 `currency`，外币流水带 `book_amount`（按账本本位币折算） |
 | 导出 | `.xls`，同步返回 | `.xlsx`，服务端异步生成，会在网页端「数据导出」记录中留下一条 |
 
@@ -149,7 +149,8 @@ T3,2026-12-06,2026-12-07,-20.00,退款,
 - 必填 `date`（交易日）和 `amount`（结算金额：正数为扣款，负数为存入，如退款、还款）；账户用 `account` 列或 `--account`。
   金额以 `.` 为小数点，可带千分位逗号（`1,234.50`）和币种符号；`35,00` 这类逗号小数会报错而不是被读错。
 - 可选 `post_date`（入账日）、`currency`（默认账户币种）、`id`（账单交易标识）、`description`（补记时作为备注）、
-  `original_amount` / `original_currency`（境外消费的原币），以及补记用的 `type` / `category` / `counter_account`（转账对方账户）/ `memo`。
+  `original_amount` / `original_currency`（境外消费的原币），以及补记用的 `type` / `category` / `counter_account`（转账对方账户）/ `memo` /
+  `member` / `project` / `store`。
   也接受「交易日、入账日、金额、币种、摘要」等中文列名。
 
 计划给每行标出状态，并附匹配依据和候选流水：
@@ -190,6 +191,7 @@ T3,2026-12-06,2026-12-07,-20.00,退款,
 有差异和多候选的行只按计划文件里逐行写的 `decision` 处理：
 
 ```json
+"decision": "accept"
 "decision": "skip"
 "decision": {"add": {"category": "餐饮"}}
 "decision": {"match": "<流水ID>", "append_memo": true}
@@ -205,7 +207,7 @@ T3,2026-12-06,2026-12-07,-20.00,退款,
 
 ### 日期与时间
 
-- 日期：`2026-12-19`、`2026.12.19`、`20261219`、`today`、`yesterday`、`-7`（7 天前）
+- 日期：`2026-12-19`、`2026.12.19`、`20261219`、`today` / `今天`、`yesterday` / `昨天`、`-7`（7 天前）
 - 月份：`2026-12`、`this`、`last`
 - 记账时间 `-t`：`"2026-12-19 08:30"`、`2026-12-19`（取 12:00）、`08:30`（今天），缺省为现在；时区固定为 UTC+8（北京/新加坡时间）
 
@@ -241,14 +243,16 @@ T3,2026-12-06,2026-12-07,-20.00,退款,
 
 | code | 退出码 | 含义 |
 |---|---|---|
+| `ERROR` | 1 | 其他错误 |
 | `INVALID_ARGUMENT` | 2 | 参数错误（含命令行用法错误） |
 | `AUTH_REQUIRED` | 3 | 未登录或会话失效，需要 `feidee-cli auth login` |
 | `NOT_FOUND` / `AMBIGUOUS` | 4 | 名称解析失败，`details.candidates` 给出候选 |
 | `API_ERROR` | 5 | 随手记接口返回异常，`details.body` 为原始响应 |
 | `NETWORK_ERROR` | 6 | 连不上随手记（DNS / 连接 / 超时），可稍后重试；只读请求已自动重试过一次，写请求不自动重试 |
 
-结果超过分页上限（经典约 1 万条、神象云 2 万条）时会报 `API_ERROR`「未完整读取」，而不是返回不完整的数据。
-| `ERROR` | 1 | 其他错误 |
+结果超过分页上限时会报 `API_ERROR`「未完整读取」，而不是返回不完整的数据：流水列表在经典账本最多读 500 页
+（每页条数由服务端决定），神象云账本最多 2 万条；`report` 的分页统计（经典账本的单账户对账、神象云账本的统计）
+也有类似上限。缩小日期范围或加筛选条件后重试。
 
 流水对象（经典账本）：
 
@@ -334,12 +338,12 @@ feidee-cli skill uninstall
 ```
 
 - **自动更新**：说明随 CLI 版本发布。升级 feidee-cli 后，第一次运行任意 feidee-cli 命令时，由 `feidee-cli skill install`
-  安装且未被改动的副本会自动更新到新版本（stderr 输出 `skill_updated` 事件）。
+  安装且未被改动的副本会自动更新到新版本（stderr 输出 `skill_updated` 事件）；只升级、不降级。
 - **保留你的修改**：安装后被改过的副本不会被自动更新或覆盖，只在 stderr 给出提示；`install --force` 才覆盖。
   不是 feidee-cli 装的副本（如 `npx skills` 装的、手动复制的）同样不动，`--force` 接管。
   安装记录保存在 `~/.config/feidee-cli/skill-installs.json`。
-- `feidee-cli skill status` 显示每个位置是 `up_to_date`（最新）、`outdated`（旧版本，会自动更新）、`modified`（被修改过）
-  还是 `unmanaged`（不是 feidee-cli 装的），以及安装时的版本。
+- `feidee-cli skill status` 显示每个位置是 `up_to_date`（最新）、`outdated`（旧版本，会自动更新）、`modified`（被修改过）、
+  `unmanaged`（不是 feidee-cli 装的）、`symlink`（skill 目录本身是符号链接）还是 `not_installed`（未安装），以及安装时的版本。
 - 经由符号链接时（skill 目录本身，或 `~/.claude/skills` 这类上级目录是链接，例如指向 dotfiles 或源码仓库）：可以新建，
   但不是 feidee-cli 装的已有内容**不覆盖、不删除**，需要时加 `--force`。
   `SKILL.md` 本身是链接时同样不会被自动更新，`--force` 只替换或删除链接本身，不改动链接指向的文件。
@@ -359,6 +363,8 @@ npx skills add m3ngyang/feidee-cli -g
 
 ```
 cli.py        click 命令、参数、输出格式
+output.py     JSON / 表格输出，stderr 上的事件和错误
+errors.py     错误类型与退出码
 app.py        业务层：账本选择与分派、元数据缓存、名称解析、经典账本的流水与报表
 cloud_book.py 神象云账本的元数据、流水增删改查、报表、导出（输出与经典账本同结构）
 cloud.py      神象云 HTTP：token 换取与刷新、请求签名
@@ -435,7 +441,14 @@ CI（`.github/workflows/ci.yml`）在 push 到 main 和每个 PR 上运行：
 |---|---|
 | `lint` | `black --check .`（black 24.8.0） |
 | `unit-test` | Python 3.10 / 3.11 / 3.12 / 3.13 上运行 `pytest`，并冒烟测试 `feidee-cli --help` |
-| `pr-agent` | 用 [PR-Agent](https://github.com/qodo-ai/pr-agent) 自动 describe / review / improve PR。需要在仓库 Settings → Secrets and variables → Actions 配置 secret `PR_AGENT_KEY` 和 variables `PR_AGENT_API`、`PR_AGENT_MODEL`、`PR_AGENT_MAX_TOKENS`；未配置时自动跳过 |
+| `pr-agent` | 用 [PR-Agent](https://github.com/qodo-ai/pr-agent)（PyPI 上固定版本）自动 describe / review / improve PR；配置见下 |
+
+`pr-agent` 在仓库 Settings → Secrets and variables → Actions 中配置，没有 `PR_AGENT_MODEL` 时跳过（来自 fork 的 PR 也跳过）：
+
+- `PR_AGENT_MODEL`：带提供方前缀的模型名，如 `anthropic/claude-haiku-5-5`（secret `ANTHROPIC_KEY`）、`deepseek/deepseek-chat`
+  （secret `DEEPSEEK_KEY`）、`openai/…`（secret `PR_AGENT_KEY`）；其余名称按 OpenAI 兼容接口调用，需要 `PR_AGENT_API`（接口地址）和 `PR_AGENT_KEY`。
+- `PR_AGENT_MAX_TOKENS`：模型的上下文长度。
+- 可选：`PR_AGENT_EFFORT`（Claude 的 effort，默认 `high`）、`PR_AGENT_MAX_OUTPUT_TOKENS`（Claude 默认 128000）。
 
 ## License
 
