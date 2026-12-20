@@ -58,8 +58,14 @@ jobs:
     needs: unit-test
     runs-on: ubuntu-latest
     # 需要在仓库 Settings → Secrets and variables → Actions 中配置：
-    #   secret: PR_AGENT_KEY；variables: PR_AGENT_API、PR_AGENT_MODEL、PR_AGENT_MAX_TOKENS
-    # 未配置时，以及来自 fork 的 PR（拿不到 secret）时跳过，不会让 CI 失败
+    #   variable PR_AGENT_MODEL：带提供方前缀的模型名，例如 anthropic/claude-haiku-5-5、deepseek/deepseek-chat，
+    #     再配对应提供方的 key（secret ANTHROPIC_KEY、DEEPSEEK_KEY；openai/ 用 PR_AGENT_KEY）；
+    #     其余模型名（不带前缀，或 Qwen/Qwen3-… 这类）按 OpenAI 兼容接口调用，需要 variable PR_AGENT_API（接口地址）和 secret PR_AGENT_KEY
+    #   variable PR_AGENT_MAX_TOKENS：模型的上下文长度
+    #   variable PR_AGENT_EFFORT（可选）：Claude 模型的 effort，low / medium / high / xhigh / max；anthropic/ 模型默认 high
+    #   variable PR_AGENT_MAX_OUTPUT_TOKENS（可选）：输出上限（含思考）；anthropic/ 模型默认 128000（Claude 5.x 的上限），
+    #     换成输出上限更低的模型时要相应调小
+    # 未配置 PR_AGENT_MODEL 时，以及来自 fork 的 PR（拿不到 secret）时跳过，不会让 CI 失败
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
@@ -68,21 +74,73 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-    container:
-      image: codiumai/pr-agent:latest
     steps:
+      # Docker Hub 上的 codiumai/pr-agent 镜像停在 2026-04，不认识新模型（例如会给 Claude Haiku 5.5 传 temperature），
+      # 改用 PyPI 上固定版本的 PR-Agent；升级时改这里的版本号
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PR Agent
+        run: pip install --quiet "pr-agent[github]==0.51.0"  # [github]：GitHub 客户端不在默认依赖里
       - name: Run PR Agent
         run: |
-          # PR_AGENT_API 必须是模型 API 的地址；配错时立即失败，而不是让每次调用都报 Connection error
-          case "$OPENAI__API_BASE" in
-            http://*|https://*) ;;
+          # 配置不全时立即失败并说明缺什么，而不是让每次调用都报 Connection error / 认证失败
+          fail() { echo "::error::$1"; exit 1; }
+          case "$PR_AGENT_MODEL" in
+            anthropic/*) [ -n "$ANTHROPIC__KEY" ] || fail "Secret ANTHROPIC_KEY is required for $PR_AGENT_MODEL" ;;
+            deepseek/*) [ -n "$DEEPSEEK__KEY" ] || fail "Secret DEEPSEEK_KEY is required for $PR_AGENT_MODEL" ;;
+            openai/*)
+              [ -n "$OPENAI__KEY" ] || fail "Secret PR_AGENT_KEY is required for $PR_AGENT_MODEL"
+              case "$OPENAI__API_BASE" in
+                ""|http://*|https://*) ;;
+                *) fail "Repository variable PR_AGENT_API must be the API base URL (http:// or https://)" ;;
+              esac
+              ;;
             *)
-              echo "::error::Repository variable PR_AGENT_API must be the API base URL (http:// or https://)"
-              exit 1
+              # 其余按 OpenAI 兼容接口调用，包括 Qwen/Qwen3-… 这类带斜杠的模型名。没配 PR_AGENT_API 时，
+              # 带斜杠的名字多半是指某个没接进这个 workflow 的提供方（如 gemini/…）：现在就失败，而不是每次调用都报认证错误
+              case "$PR_AGENT_MODEL" in
+                */*) [ -n "$OPENAI__API_BASE" ] \
+                  || fail "Provider of $PR_AGENT_MODEL is not wired into this workflow; use anthropic/, deepseek/, openai/, or set PR_AGENT_API for an OpenAI-compatible endpoint" ;;
+              esac
+              case "$OPENAI__API_BASE" in
+                http://*|https://*) ;;
+                *) fail "Repository variable PR_AGENT_API must be the API base URL (http:// or https://) for $PR_AGENT_MODEL" ;;
+              esac
+              [ -n "$OPENAI__KEY" ] || fail "Secret PR_AGENT_KEY is required for $PR_AGENT_MODEL"
               ;;
           esac
+          case "$PR_AGENT_MODEL" in
+            anthropic/*|deepseek/*|openai/*) export CONFIG__MODEL="$PR_AGENT_MODEL" ;;
+            *) export CONFIG__MODEL="openai/$PR_AGENT_MODEL" ;;
+          esac
 
-          cd /app
+          # Claude：用 adaptive thinking，按 effort 控制思考深度
+          effort=""
+          case "$PR_AGENT_MODEL" in
+            anthropic/*) effort="${PR_AGENT_EFFORT:-high}" ;;
+            *) [ -z "$PR_AGENT_EFFORT" ] || echo "::warning::PR_AGENT_EFFORT only applies to anthropic/ models; ignored for $PR_AGENT_MODEL" ;;
+          esac
+          if [ -n "$effort" ]; then
+            case "$effort" in
+              low|medium|high|xhigh|max) ;;
+              *) fail "Repository variable PR_AGENT_EFFORT must be one of low, medium, high, xhigh, max" ;;
+            esac
+            export CONFIG__REASONING_EFFORT="$effort" CONFIG__ENABLE_CLAUDE_ADAPTIVE_THINKING=true
+          fi
+          # 思考计入输出上限：Claude 默认用模型的上限，免得思考多时回答被截断（上限只是封顶，按实际输出计费）。
+          # PR-Agent 对 Anthropic 不用流式请求，输出很长时一次请求会持续数分钟，超时放宽到 10 分钟
+          out="$PR_AGENT_MAX_OUTPUT_TOKENS"
+          case "$PR_AGENT_MODEL" in
+            anthropic/*) out="${out:-128000}"; export CONFIG__AI_TIMEOUT=600 ;;
+          esac
+          if [ -n "$out" ]; then
+            case "$out" in
+              *[!0-9]*) fail "Repository variable PR_AGENT_MAX_OUTPUT_TOKENS must be a positive integer" ;;
+            esac
+            export CONFIG__MAX_OUTPUT_TOKENS="$out"
+          fi
+
           PR_URL="${{ github.event.pull_request.html_url }}"
 
           run_pr_agent() {
@@ -107,9 +165,13 @@ jobs:
         env:
           CONFIG__GIT_PROVIDER: "github"
           GITHUB__USER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_AGENT_MODEL: ${{ vars.PR_AGENT_MODEL }}
+          PR_AGENT_EFFORT: ${{ vars.PR_AGENT_EFFORT }}
+          PR_AGENT_MAX_OUTPUT_TOKENS: ${{ vars.PR_AGENT_MAX_OUTPUT_TOKENS }}
+          ANTHROPIC__KEY: ${{ secrets.ANTHROPIC_KEY }}
+          DEEPSEEK__KEY: ${{ secrets.DEEPSEEK_KEY }}
           OPENAI__API_BASE: ${{ vars.PR_AGENT_API }}
           OPENAI__KEY: ${{ secrets.PR_AGENT_KEY }}
-          CONFIG__MODEL: "openai/${{ vars.PR_AGENT_MODEL }}"
           CONFIG__FALLBACK_MODELS: "[]"
           CONFIG__CUSTOM_MODEL_MAX_TOKENS: ${{ vars.PR_AGENT_MAX_TOKENS }}
           CONFIG__MAX_MODEL_TOKENS: ${{ vars.PR_AGENT_MAX_TOKENS }}
